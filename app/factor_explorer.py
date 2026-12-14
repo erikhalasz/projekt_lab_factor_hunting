@@ -408,50 +408,223 @@ with tabs[4]:
 
 # ---- Compare -----------------------------------------------------------------------------------------------
 with tabs[5]:
-    st.caption("Side by side: the setup above (A) against a second target and/or factor set (B). Other settings are shared.")
-    c1, c2 = st.columns(2)
-    with c1:
-        what = st.radio("Compare", ["Two factor sets, same target", "Two targets, same factor set", "Both differ"], key="cmp_mode")
-    with c2:
-        tB = target if what == "Two factor sets, same target" else target_picker("B", default="non_AI_control_test")
-        if what == "Two targets, same factor set":
-            fB = factors
-        else:
-            pB = st.selectbox("Factor set B", list(PRESETS), index=list(PRESETS).index(E.lm.BASELINE_MODEL), key="cmp_preset")
-            fB = PRESETS[pB]
-            if neutral:
-                fB = [f for f in fB if f in set(FT.loc[FT["available_neutral"], "name"])]
-    specB = replace(spec, target=tB, factors=tuple(fB))
-    resB = static_fit(specB)
-    if resB is None:
-        st.error("B cannot be fitted with these settings.")
-    else:
-        SB = resB["summary"]
-        keys = [("R² (estimation)", "r2_est"), ("Adj. R²", "adj_r2_est"), ("Holdout R² (OOS)", "r2_oos_hold"),
-                ("Holdout R² (refit)", "r2_hold_refit"), ("Residual vol", "resid_vol_ann"), ("Alpha (ann.)", "alpha_ann")]
-        cmp = pd.DataFrame({"metric": [k for k, _ in keys], "A": [S[v] for _, v in keys], "B": [SB[v] for _, v in keys]})
-        cmp["B − A"] = cmp["B"] - cmp["A"]
-        st.markdown(f"**A** = {target} · {len(factors)} factors  |  **B** = {tB} · {len(fB)} factors ({', '.join(fB)})")
-        st.dataframe(cmp.style.format({"A": "{:.4f}", "B": "{:.4f}", "B − A": "{:+.4f}"}), hide_index=True)
-        cb = pd.concat([res["coef"].assign(setup="A"), resB["coef"].assign(setup="B")])
-        fig = px.bar(cb, x="factor", y="effect_1sd_bp", color="setup", barmode="group",
-                     title="1σ effects (bp/day) — comparable across factor sets and targets",
-                     category_orders={"factor": list(dict.fromkeys(list(factors) + list(fB)))})
-        fig.update_layout(height=380)
-        st.plotly_chart(fig, width="stretch")
-        ca, cb_ = st.columns(2)
-        for colx, rr, nm in ((ca, res, "A"), (cb_, resB, "B")):
-            cum = rr["path"][["actual", "fitted"]].cumsum()
-            fig = px.line(cum, title=f"{nm}: cumulative actual vs fitted (static)")
-            fig.add_vrect(x0=spec.hold[0], x1=spec.hold[1], fillcolor="orange", opacity=0.1, line_width=0)
+    st.caption("Choose factors independently for each scenario using the checkboxes in the table.")
+
+    if "compare_scenario_count" not in st.session_state:
+        st.session_state["compare_scenario_count"] = 1
+    ac1, ac2 = st.columns([1, 5])
+    with ac1:
+        if st.button("➕ Add scenario", disabled=st.session_state["compare_scenario_count"] >= 4):
+            st.session_state["compare_scenario_count"] += 1
+            st.rerun()
+    with ac2:
+        if st.button("➖ Remove last", disabled=st.session_state["compare_scenario_count"] <= 1):
+            index = st.session_state["compare_scenario_count"] - 1
+            st.session_state.pop(f"cmp_target_{index}", None)
+            st.session_state["compare_scenario_count"] -= 1
+            st.rerun()
+
+    scenario_names = [chr(ord("A") + i) for i in range(5)]
+    extra_count = st.session_state["compare_scenario_count"]
+    active_names = scenario_names[:extra_count + 1]
+    selection_key = "compare_factor_selection"
+    if selection_key not in st.session_state:
+        initial = FT[["name", "ai_tier", "bucket", "story"]].rename(
+            columns={"name": "factor"}
+        )
+        initial["available"] = initial["factor"].isin(
+            set(FT.loc[FT["available_neutral" if neutral else "available_raw"], "name"])
+        )
+        initial["A"] = initial["factor"].isin(factors)
+        default_b = E.lm.MODELS[E.lm.BASELINE_MODEL]
+        for name in active_names[1:]:
+            initial[name] = initial["factor"].isin(default_b if name == "B" else factors)
+        st.session_state[selection_key] = initial
+    table = st.session_state[selection_key].copy()
+
+    for name in active_names:
+        if name not in table:
+            defaults = (
+                E.lm.MODELS[E.lm.BASELINE_MODEL]
+                if name == "B"
+                else factors
+            )
+            table[name] = table["factor"].isin(defaults)
+    inactive_names = [name for name in scenario_names if name not in active_names]
+    table = table.drop(columns=inactive_names, errors="ignore")
+    available_column = "available_neutral" if neutral else "available_raw"
+    available_factors = set(FT.loc[FT[available_column], "name"])
+    table["available"] = table["factor"].isin(available_factors)
+
+    target_selections = {"A": target}
+    if extra_count:
+        extra_columns = st.columns(extra_count, gap="medium")
+        for index, colx in enumerate(extra_columns, start=1):
+            name = scenario_names[index]
+            with colx:
+                st.markdown(f"### Scenario {name}")
+                target_default = target if index == 1 else "ALL_core"
+                target_options = TARGETS["target"].tolist()
+                saved_target = st.session_state.get(f"cmp_target_{index}", target_default)
+                target_index = target_options.index(saved_target) if saved_target in target_options else 0
+                scenario_target = st.selectbox(
+                    f"Target {name}",
+                    target_options,
+                    index=target_index,
+                    format_func=target_label,
+                    key=f"cmp_target_{index}",
+                )
+                target_selections[name] = scenario_target
+
+    display_columns = ["factor", "ai_tier", "bucket", "story", "available", *active_names]
+    table = table[display_columns]
+    edited_table = st.data_editor(
+        table,
+        key="compare_factor_editor",
+        hide_index=True,
+        width="stretch",
+        height=min(38 * (len(table) + 1), 520),
+        disabled=["factor", "ai_tier", "bucket", "story", "available"],
+        column_config={
+            "factor": st.column_config.TextColumn("Factor", width="small"),
+            "ai_tier": st.column_config.TextColumn("AI tier", width="small"),
+            "bucket": st.column_config.TextColumn("Bucket"),
+            "story": st.column_config.TextColumn("What it measures", width="large"),
+            "available": st.column_config.CheckboxColumn(
+                "In data",
+                help="Unavailable factors cannot be used in the current raw/neutral panel.",
+            ),
+            **{
+                name: st.column_config.CheckboxColumn(
+                    f"Use in {name}",
+                    help=f"Include this factor in scenario {name}.",
+                )
+                for name in active_names
+            },
+        },
+    )
+    updated_table = st.session_state[selection_key].set_index("factor")
+    for name in active_names:
+        updated_table[name] = edited_table.set_index("factor")[name]
+    st.session_state[selection_key] = updated_table.reset_index()
+
+    compare_scenarios = []
+    for name in active_names:
+        selected = edited_table.loc[
+            edited_table[name].fillna(False).astype(bool)
+            & edited_table["available"].astype(bool),
+            "factor",
+        ].tolist()
+        if "MKT" in FT["name"].values and "MKT" not in selected:
+            selected.insert(0, "MKT")
+            st.caption(f"Scenario {name}: MKT is required and has been included.")
+        elif "MKT" in selected:
+            selected = ["MKT"] + [factor for factor in selected if factor != "MKT"]
+        scenario_spec = replace(
+            spec,
+            target=target_selections[name],
+            factors=tuple(selected),
+        )
+        compare_scenarios.append({
+            "name": name,
+            "target": target_selections[name],
+            "factors": selected,
+            "spec": scenario_spec,
+            "result": static_fit(scenario_spec),
+        })
+
+    fitted_scenarios = [scenario for scenario in compare_scenarios if scenario["result"] is not None]
+    if len(fitted_scenarios) != len(compare_scenarios):
+        for scenario in compare_scenarios:
+            if scenario["result"] is None:
+                st.error(f"Scenario {scenario['name']} cannot be fitted with these settings.")
+
+    if fitted_scenarios:
+        metrics = [
+            ("R² (estimation)", "r2_est"),
+            ("Adj. R²", "adj_r2_est"),
+            ("Holdout R² (OOS)", "r2_oos_hold"),
+            ("Holdout R² (refit)", "r2_hold_refit"),
+            ("Residual vol", "resid_vol_ann"),
+            ("Alpha (ann.)", "alpha_ann"),
+        ]
+        comparison = pd.DataFrame({
+            "metric": [label for label, _ in metrics],
+            **{
+                scenario["name"]: [
+                    scenario["result"]["summary"][key]
+                    for _, key in metrics
+                ]
+                for scenario in fitted_scenarios
+            },
+        })
+        st.dataframe(comparison.style.format({scenario["name"]: "{:.4f}" for scenario in fitted_scenarios}),
+                     hide_index=True)
+
+        labels = []
+        for scenario in fitted_scenarios:
+            factor_count = len(scenario["factors"])
+            labels.append(
+                f"**{scenario['name']}** = {target_label(scenario['target'])} · "
+                f"{factor_count} factors"
+            )
+        st.markdown(" | ".join(labels))
+
+        coefficient_frames = [
+            scenario["result"]["coef"].assign(setup=scenario["name"])
+            for scenario in fitted_scenarios
+        ]
+        if coefficient_frames:
+            coefficient_data = pd.concat(coefficient_frames, ignore_index=True)
+            all_factors = list(dict.fromkeys(
+                factor
+                for scenario in fitted_scenarios
+                for factor in scenario["factors"]
+            ))
+            fig = px.bar(
+                coefficient_data,
+                x="factor",
+                y="effect_1sd_bp",
+                color="setup",
+                barmode="group",
+                title="1σ effects (bp/day)",
+                category_orders={"factor": all_factors},
+            )
+            fig.update_layout(height=380)
+            st.plotly_chart(fig, width="stretch")
+
+        cumulative_columns = st.columns(len(fitted_scenarios), gap="medium")
+        for colx, scenario in zip(cumulative_columns, fitted_scenarios):
+            cumulative = scenario["result"]["path"][["actual", "fitted"]].cumsum()
+            fig = px.line(cumulative, title=f"{scenario['name']}: cumulative actual vs fitted")
+            fig.add_vrect(
+                x0=scenario["spec"].hold[0],
+                x1=scenario["spec"].hold[1],
+                fillcolor="orange",
+                opacity=0.1,
+                line_width=0,
+            )
             fig.update_layout(height=320, yaxis_tickformat=".0%", xaxis_title=None, legend_title=None)
             colx.plotly_chart(fig, width="stretch")
-        la, lb = ladder(spec), ladder(specB)
+
         fig = go.Figure()
-        fig.add_scatter(x=la["k"], y=la["r2_est"], name="A est.", text=la["added"], mode="lines+markers")
-        fig.add_scatter(x=la["k"], y=la["r2_oos_hold"], name="A holdout", text=la["added"], mode="lines", line=dict(dash="dot"))
-        fig.add_scatter(x=lb["k"], y=lb["r2_est"], name="B est.", text=lb["added"], mode="lines+markers")
-        fig.add_scatter(x=lb["k"], y=lb["r2_oos_hold"], name="B holdout", text=lb["added"], mode="lines", line=dict(dash="dot"))
+        for scenario in fitted_scenarios:
+            ladder_data = ladder(scenario["spec"])
+            fig.add_scatter(
+                x=ladder_data["k"],
+                y=ladder_data["r2_est"],
+                name=f"{scenario['name']} est.",
+                text=ladder_data["added"],
+                mode="lines+markers",
+            )
+            fig.add_scatter(
+                x=ladder_data["k"],
+                y=ladder_data["r2_oos_hold"],
+                name=f"{scenario['name']} holdout",
+                text=ladder_data["added"],
+                mode="lines",
+                line=dict(dash="dot"),
+            )
         fig.update_layout(height=340, title="Ladders", xaxis_title="number of factors", yaxis_title="R²")
         st.plotly_chart(fig, width="stretch")
 
