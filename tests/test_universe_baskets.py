@@ -66,20 +66,38 @@ class BasketConstructionTests(unittest.TestCase):
             index=returns.columns,
         )
 
-        targets = target_table(
-            {
-                "baskets": baskets,
-                "members": members,
-                "universe": universe,
-                "rx": returns,
-            }
-        ).set_index("target")
+        targets = target_table(baskets, members, universe, returns).set_index("target")
 
         self.assertEqual(
             targets.at["compute_chips_fixed", "group"],
             "AI layer basket (fixed history)",
         )
         self.assertEqual(targets.at["compute_chips_fixed", "layer"], "compute_chips")
+
+    def test_target_table_disambiguates_basket_name_that_matches_a_ticker(self):
+        dates = pd.DatetimeIndex(["2017-01-03", "2017-01-04", "2017-01-05"])
+        returns = pd.DataFrame({"ALL": [0.01, 0.02, 0.03]}, index=dates)
+        baskets = pd.DataFrame({"ALL": [0.02, 0.01, 0.04]}, index=dates)
+        universe = pd.DataFrame(
+            {
+                "sector": "Financial Services",
+                "wiki_sector": "",
+                "quoteType": "EQUITY",
+                "longName": "The Allstate Corporation",
+            },
+            index=["ALL"],
+        )
+
+        targets = target_table(
+            baskets,
+            pd.DataFrame(columns=["ticker", "layer"]),
+            universe,
+            returns,
+        ).set_index("target")
+
+        self.assertEqual(targets.at["ALL", "kind"], "basket")
+        self.assertEqual(targets.at["ALL (stock)", "kind"], "stock")
+        self.assertEqual(targets.at["ALL (stock)", "data_target"], "ALL")
 
     def test_linear_model_treats_fixed_target_as_its_underlying_layer(self):
         dates = pd.DatetimeIndex(["2017-01-03", "2017-01-04", "2017-01-05"])

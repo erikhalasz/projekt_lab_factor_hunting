@@ -84,15 +84,25 @@ causal proof.
 
 ## Interactive factor explorer
 
-`app/factor_explorer.py` is a Streamlit app for exploring the model by hand: pick
-any stock, ETF or basket, tick which catalog factors go into the model, change the
-Gram–Schmidt order, and see fit, betas (Newey–West t-stats), the R² ladder, rolling
-betas and R², actual vs fitted, monthly P&L attribution and risk shares update. A
-compare tab puts two factor sets or two targets side by side, and VIF / condition
-number warnings flag collinear sets.
+`app/factor_explorer.py` is a Streamlit app for exploring any stock, ETF, or
+basket with catalog factors. Its four workspaces separate the main fit and
+attribution overview, factor drivers, stability/diagnostics, and scenario
+comparison. Factors are selected in a searchable checklist with their
+orthogonalization order; target groups and basket types help narrow the target
+list. Rolling analysis and scenario comparisons run only when requested, while
+cached static results are reused as settings change.
 
-It only reads the cached outputs in `factor_lens_local/` (run notebooks 01–04
-first) and reuses the regression code in `src/factor_lens/linear_model.py`.
+The comparison workspace supports up to four named target/factor scenarios
+using the same estimation and holdout dates. Stability diagnostics include
+factor collinearity, residual tests, rolling exposures, and a consistency check
+against the cached notebook model. Engine inputs are validated before fitting,
+and estimation and holdout windows cannot overlap or touch. Daily and weekly
+frequency options are available.
+
+The app only reads cached outputs in `factor_lens_local/` (run notebooks 01–04
+first) and reuses regression routines from
+`src/factor_lens/linear_model.py`. It does not download data or rerun the
+pipeline.
 
 ```bash
 pip install -r requirements.txt     # or: pip install -e ".[app]"

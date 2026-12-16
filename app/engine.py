@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -26,62 +26,109 @@ from factor_lens import linear_model as lm  # noqa: E402
 from factor_lens.universe import BASKET_LABELS  # noqa: E402
 
 BASE = Path(os.environ.get("FACTOR_LENS_LOCAL", ROOT / "factor_lens_local"))
-CLEAN_ROOT = BASE / "clean" / f"{lm.CLEAN_VERSION}__{lm.RAW_VERSION}"
-FAC_ROOT = BASE / "factors" / f"{lm.FACTOR_VERSION}__{lm.CLEAN_VERSION}__{lm.RAW_VERSION}"
-MODEL_ROOT = BASE / "models" / f"{lm.MODEL_VERSION}__{lm.FACTOR_VERSION}__{lm.CLEAN_VERSION}__{lm.RAW_VERSION}"
 
 AI_LAYERS = list(BASKET_LABELS)
 TIER_ORDER = {"distant": 0, "adjacent": 1, "close": 2}
 DEFAULT_PRESET = lm.PRIMARY_MODEL
 
 
+@dataclass(frozen=True)
+class PreparedData:
+    F_raw: pd.DataFrame
+    F_neu: pd.DataFrame
+    rx: pd.DataFrame
+    baskets: pd.DataFrame
+    rf: pd.Series
+    members: pd.DataFrame
+    catalog: pd.DataFrame
+    universe: pd.DataFrame
+    targets: pd.DataFrame
+    factor_table: pd.DataFrame
+    ladder: tuple[str, ...]
+    factor_root: Path
+    model_root: Path
+
+    def __post_init__(self):
+        for name in ("F_raw", "F_neu", "rx", "baskets"):
+            _validate_panel(getattr(self, name), name)
+        if not isinstance(self.rf, pd.Series) or not isinstance(self.rf.index, pd.DatetimeIndex):
+            raise TypeError("PreparedData.rf must be a Series with a DatetimeIndex.")
+        if not self.rf.index.is_monotonic_increasing or self.rf.index.has_duplicates:
+            raise ValueError("PreparedData.rf index must be sorted and unique.")
+        if "target" not in self.targets or "name" not in self.catalog:
+            raise ValueError("PreparedData target and factor catalogs are missing required columns.")
+        if self.targets["target"].duplicated().any():
+            raise ValueError("PreparedData.targets must contain unique target names.")
+        if self.catalog["name"].duplicated().any():
+            raise ValueError("PreparedData.catalog must contain unique factor names.")
+
+
+def _validate_panel(panel: pd.DataFrame, name: str) -> None:
+    if not isinstance(panel, pd.DataFrame):
+        raise TypeError(f"PreparedData.{name} must be a DataFrame.")
+    if not isinstance(panel.index, pd.DatetimeIndex):
+        raise TypeError(f"PreparedData.{name} must have a DatetimeIndex.")
+    if not panel.index.is_monotonic_increasing or panel.index.has_duplicates:
+        raise ValueError(f"PreparedData.{name} index must be sorted and unique.")
+    if panel.columns.has_duplicates:
+        raise ValueError(f"PreparedData.{name} must not contain duplicate columns.")
+
+
 # ----------------------------------------------------------------------------------------------------------
 # data
 # ----------------------------------------------------------------------------------------------------------
-def load_data(base: Path | None = None) -> dict:
-    """Read the cached pipeline outputs once.  Returns a dict of frames used by the app."""
-    global CLEAN_ROOT, FAC_ROOT, MODEL_ROOT
-    if base is not None:
-        CLEAN_ROOT = base / "clean" / f"{lm.CLEAN_VERSION}__{lm.RAW_VERSION}"
-        FAC_ROOT = base / "factors" / f"{lm.FACTOR_VERSION}__{lm.CLEAN_VERSION}__{lm.RAW_VERSION}"
-        MODEL_ROOT = base / "models" / f"{lm.MODEL_VERSION}__{lm.FACTOR_VERSION}__{lm.CLEAN_VERSION}__{lm.RAW_VERSION}"
-        inp = lm.load_inputs(base)
-    else:
-        inp = lm.load_inputs(BASE)
-    Fn = pd.read_parquet(FAC_ROOT / "factors_neutral.parquet")
+def load_data(base: Path | None = None) -> PreparedData:
+    """Load, align, and validate cached pipeline inputs for one explorer session."""
+    root = Path(base or BASE)
+    clean_root = root / "clean" / f"{lm.CLEAN_VERSION}__{lm.RAW_VERSION}"
+    factor_root = root / "factors" / f"{lm.FACTOR_VERSION}__{lm.CLEAN_VERSION}__{lm.RAW_VERSION}"
+    model_root = root / "models" / f"{lm.MODEL_VERSION}__{lm.FACTOR_VERSION}__{lm.CLEAN_VERSION}__{lm.RAW_VERSION}"
+    inp = lm.load_inputs(root)
+
+    Fn = pd.read_parquet(factor_root / "factors_neutral.parquet")
     Fn.index = pd.DatetimeIndex(Fn.index)
     Fn = Fn.sort_index()
-    catalog = pd.read_csv(FAC_ROOT / "factor_catalog.csv")
-    universe = pd.read_parquet(CLEAN_ROOT / "universe_clean.parquet")
+    catalog = pd.read_csv(factor_root / "factor_catalog.csv")
+    universe = pd.read_parquet(clean_root / "universe_clean.parquet")
 
-    # Baskets exactly as notebook 04 builds them (layers, ALL, ALL_core, overlap-free yardsticks, validation portfolios).
-    Yb, kind_b, lay_b = lm.build_targets(inp)
+    Yb, kind_b, _ = lm.build_targets(inp)
     baskets = Yb.loc[:, kind_b == "basket"]
 
     F = inp["F"]
     idx = F.index.union(inp["rx"].index)
-    data = dict(
-        F_raw=F.reindex(idx),
-        F_neu=Fn.reindex(idx),
-        rx=inp["rx"].reindex(idx),
-        baskets=baskets.reindex(idx),
-        rf=inp["rf"].reindex(idx).ffill(limit=3),
+    aligned = dict(
+        F_raw=F.reindex(idx).sort_index(),
+        F_neu=Fn.reindex(idx).sort_index(),
+        rx=inp["rx"].reindex(idx).sort_index(),
+        baskets=baskets.reindex(idx).sort_index(),
+        rf=inp["rf"].reindex(idx).ffill(limit=3).sort_index(),
+    )
+    target_rows = target_table(aligned["baskets"], inp["members"], universe, aligned["rx"])
+    factors = factor_table(catalog, aligned["F_raw"], aligned["F_neu"])
+    data = PreparedData(
+        **aligned,
         members=inp["members"],
         catalog=catalog,
         universe=universe,
+        targets=target_rows,
+        factor_table=factors,
+        ladder=tuple(ladder_stages(factor_root)),
+        factor_root=factor_root,
+        model_root=model_root,
     )
-    data["targets"] = target_table(data)
-    data["factor_table"] = factor_table(data)
-    data["ladder"] = ladder_stages()
     return data
 
 
-def target_table(data: dict) -> pd.DataFrame:
+def target_table(
+    baskets: pd.DataFrame,
+    members: pd.DataFrame,
+    universe: pd.DataFrame,
+    rx: pd.DataFrame,
+) -> pd.DataFrame:
     """One row per selectable target: baskets first, then every return series in the universe."""
-    mem = data["members"].drop_duplicates("ticker").set_index("ticker")
-    uni = data["universe"]
+    mem = members.drop_duplicates("ticker").set_index("ticker")
     rows = []
-    for b in data["baskets"].columns:
+    for b in baskets.columns:
         fixed_history = b.endswith("_fixed")
         layer_name = b[:-6] if fixed_history else b
         if layer_name in AI_LAYERS:
@@ -96,32 +143,42 @@ def target_table(data: dict) -> pd.DataFrame:
         else:
             grp = "Validation portfolio"
             layer = grp
-        rows.append(dict(target=b, kind="basket", name=b.replace("_", " "), layer=layer,
+        rows.append(dict(target=b, data_target=b, kind="basket", name=b.replace("_", " "), layer=layer,
                          sector="", group=grp, weighting="equal"))
     controls = set(lm.NON_AI_CONTROL_STOCKS)
-    for t in data["rx"].columns:
-        u = uni.loc[t] if t in uni.index else None
+    for t in rx.columns:
+        u = universe.loc[t] if t in universe.index else None
         layer = mem.at[t, "layer"] if t in mem.index else ("non_AI_control" if t in controls else "")
-        sector = (u["sector"] or u["wiki_sector"]) if u is not None else ""
-        etf = u is not None and u["quoteType"] == "ETF"
+        sector = ""
+        name = t
+        etf = False
+        if u is not None:
+            sector = u.get("sector", "")
+            if not isinstance(sector, str) or not sector.strip():
+                sector = u.get("wiki_sector", "")
+            sector = sector if isinstance(sector, str) else ""
+            candidate_name = u.get("longName", "")
+            name = candidate_name if isinstance(candidate_name, str) and candidate_name else t
+            etf = isinstance(u.get("quoteType"), str) and u.get("quoteType") == "ETF"
         grp = "AI basket member" if t in mem.index else ("Non-AI control" if t in controls else ("ETF" if etf else "Other stock"))
-        rows.append(dict(target=t, kind="etf" if etf else "stock", name=(u["longName"] if u is not None else "") or t,
+        target = f"{t} (stock)" if t in baskets.columns else t
+        rows.append(dict(target=target, data_target=t, kind="etf" if etf else "stock", name=name,
                          layer=layer, sector=sector, group=grp, weighting=""))
     return pd.DataFrame(rows)
 
 
-def factor_table(data: dict) -> pd.DataFrame:
+def factor_table(catalog: pd.DataFrame, F_raw: pd.DataFrame, F_neu: pd.DataFrame) -> pd.DataFrame:
     """The factor catalog restricted to the factors that exist in the cached factor panel."""
-    cat = data["catalog"].copy()
-    cat["available_raw"] = cat["name"].isin(data["F_raw"].columns)
-    cat["available_neutral"] = cat["name"].isin(data["F_neu"].columns) | (cat["name"] == "MKT")
+    cat = catalog.copy()
+    cat["available_raw"] = cat["name"].isin(F_raw.columns)
+    cat["available_neutral"] = cat["name"].isin(F_neu.columns) | (cat["name"] == "MKT")
     cat["tier_rank"] = cat["ai_tier"].map(TIER_ORDER)
     return cat
 
 
-def ladder_stages() -> list[str]:
+def ladder_stages(factor_root: Path) -> list[str]:
     """The notebook-03 ladder order (MKT first, then the stages as they were added)."""
-    p = FAC_ROOT / "ladder_stages.csv"
+    p = factor_root / "ladder_stages.csv"
     order = ["MKT"]
     if p.exists():
         for added in pd.read_csv(p)["added"].dropna():
@@ -129,10 +186,10 @@ def ladder_stages() -> list[str]:
     return order
 
 
-def presets(data: dict) -> dict[str, list[str]]:
+def presets(data: PreparedData) -> dict[str, list[str]]:
     out = {k: list(v) for k, v in lm.MODELS.items()}
-    out["Ladder (notebook 03, 13 factors)"] = data["ladder"]
-    avail = data["factor_table"]
+    out["Ladder (notebook 03, 13 factors)"] = list(data.ladder)
+    avail = data.factor_table
     out["All available factors"] = ["MKT"] + [f for f in avail.loc[avail["available_raw"], "name"] if f != "MKT"]
     return out
 
@@ -152,6 +209,33 @@ class Spec:
     window: int = lm.CFG["window"]           # rolling window, in periods of `freq`
     nw_lags: int = lm.CFG["nw_lags"]
 
+    def __post_init__(self):
+        if not isinstance(self.target, str) or not self.target.strip():
+            raise ValueError("Choose a target.")
+        factors = tuple(self.factors)
+        if not factors or any(not isinstance(factor, str) or not factor.strip() for factor in factors):
+            raise ValueError("Choose at least one factor.")
+        if len(factors) != len(set(factors)):
+            raise ValueError("A factor can only be selected once.")
+        if "MKT" in factors and factors[0] != "MKT":
+            raise ValueError("MKT must be first when selected.")
+        if self.freq not in ("D", "W"):
+            raise ValueError("Frequency must be daily ('D') or weekly ('W').")
+        if self.window < 2:
+            raise ValueError("Rolling window must be at least 2 periods.")
+        if self.nw_lags < 0:
+            raise ValueError("Newey-West lags cannot be negative.")
+        est = _validated_date_range("estimation", self.est)
+        hold = _validated_date_range("holdout", self.hold)
+        if est[1] >= hold[0]:
+            raise ValueError(
+                "Estimation and holdout windows overlap or touch. "
+                "Set the holdout start after the estimation end to preserve out-of-sample evaluation."
+            )
+        object.__setattr__(self, "factors", factors)
+        object.__setattr__(self, "est", est)
+        object.__setattr__(self, "hold", hold)
+
     @property
     def ann(self) -> int:
         return 252 if self.freq == "D" else 52
@@ -167,24 +251,46 @@ def is_default(spec: Spec) -> bool:
             and spec.window == lm.CFG["window"] and spec.nw_lags == lm.CFG["nw_lags"])
 
 
-def _series(data: dict, spec: Spec) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
+def _validated_date_range(name: str, dates: tuple[str, str]) -> tuple[str, str]:
+    if len(dates) != 2:
+        raise ValueError(f"{name.capitalize()} window must have a start and end date.")
+    parsed = tuple(pd.Timestamp(date) for date in dates)
+    if any(pd.isna(date) or date.tz is not None for date in parsed):
+        raise ValueError(f"{name.capitalize()} dates must be valid timezone-naive dates.")
+    if parsed[0] > parsed[1]:
+        raise ValueError(f"{name.capitalize()} start must not be after its end.")
+    return tuple(date.strftime("%Y-%m-%d") for date in parsed)
+
+
+def _series(data: PreparedData, spec: Spec) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
     """Factor matrix (columns in spec order), target excess return, risk-free rate at the chosen frequency."""
     if spec.neutral:
-        F = pd.concat([data["F_raw"][["MKT"]], data["F_neu"]], axis=1)
+        neutral = data.F_neu.drop(columns=["MKT"], errors="ignore")
+        F = pd.concat([data.F_raw[["MKT"]], neutral], axis=1)
     else:
-        F = data["F_raw"]
+        F = data.F_raw
     missing = [f for f in spec.factors if f not in F.columns]
     if missing:
         raise KeyError(f"factors not in the cached panel ({'neutral' if spec.neutral else 'raw'}): {missing}")
     F = F[list(spec.factors)]
-    y = data["baskets"][spec.target] if spec.target in data["baskets"].columns else data["rx"][spec.target]
-    rf = data["rf"]
+    target_rows = data.targets[data.targets["target"] == spec.target]
+    target = target_rows.iloc[0] if not target_rows.empty else None
+    data_target = target.get("data_target", spec.target) if target is not None else spec.target
+    if target is not None and target.get("kind") == "basket" and data_target in data.baskets.columns:
+        y = data.baskets[data_target]
+    elif data_target in data.rx.columns:
+        y = data.rx[data_target]
+    elif data_target in data.baskets.columns:
+        y = data.baskets[data_target]
+    else:
+        raise KeyError(f"Target {spec.target!r} is not available in the prepared data.")
+    rf = data.rf
     if spec.freq == "W":
         # Weekly: sum daily values within the week (log-return approximation; bp / dlog factors are additive anyway).
-        keep = lambda s: s.notna().groupby(pd.Grouper(freq="W-FRI")).sum()
         n_f = F.notna().all(axis=1).groupby(pd.Grouper(freq="W-FRI")).sum()
         F = F.groupby(pd.Grouper(freq="W-FRI")).sum(min_count=1).where(n_f >= 3)
-        y = y.groupby(pd.Grouper(freq="W-FRI")).sum(min_count=1).where(keep(y) >= 3)
+        n_y = y.notna().groupby(pd.Grouper(freq="W-FRI")).sum()
+        y = y.groupby(pd.Grouper(freq="W-FRI")).sum(min_count=1).where(n_y >= 3)
         rf = rf.groupby(pd.Grouper(freq="W-FRI")).sum(min_count=1)
     return F, y, rf
 
@@ -204,7 +310,21 @@ def raw_from_orth(par: dict, n: int = 0) -> tuple[np.ndarray, float]:
     return b, float(par["ybar"][n] - b @ par["mu"])
 
 
-def static_fit(data: dict, spec: Spec) -> dict | None:
+def _r_squared(actual: np.ndarray, predicted: np.ndarray, baseline: float) -> float:
+    sst = float(np.sum((actual - baseline) ** 2))
+    if not np.isfinite(sst) or sst <= 0:
+        return np.nan
+    return float(1.0 - np.sum((actual - predicted) ** 2) / sst)
+
+
+def _has_variable_estimation_target(F: pd.DataFrame, y: pd.Series, min_obs: int) -> bool:
+    target = y.reindex(F.index).to_numpy(float)
+    complete = ~F.isna().any(axis=1).to_numpy() & np.isfinite(target)
+    observed = target[complete]
+    return len(observed) >= min_obs and float(np.var(observed)) > 0
+
+
+def static_fit(data: PreparedData, spec: Spec) -> dict | None:
     """Single-target version of ``linear_model.static_model`` with free dates/frequency."""
     F, y, rf = _series(data, spec)
     facs = list(spec.factors)
@@ -212,6 +332,8 @@ def static_fit(data: dict, spec: Spec) -> dict | None:
     Fe, Fh = F.loc[spec.est[0]:spec.est[1]], F.loc[spec.hold[0]:spec.hold[1]]
     ye_s, yh_s = y.reindex(Fe.index), y.reindex(Fh.index)
     min_obs = spec.min_rows
+    if not _has_variable_estimation_target(Fe, ye_s, min_obs):
+        return None
     par = lm.fit_window(Fe.to_numpy(float), ye_s.to_numpy(float)[:, None], spec.min_rows, min_obs)
     if par is None or np.isnan(par["r2"][0]):
         return None
@@ -236,11 +358,10 @@ def static_fit(data: dict, spec: Spec) -> dict | None:
     gamma_h = np.full(K, np.nan)
     t_h = np.full(K, np.nan)
     if mh.sum() >= (50 if spec.freq == "D" else 15):
-        sse = ((yh[mh] - fit_h[mh, 0]) ** 2).sum()
-        r2_oos = 1.0 - sse / ((yh[mh] - par["ybar"][0]) ** 2).sum()
+        r2_oos = _r_squared(yh[mh], fit_h[mh, 0], par["ybar"][0])
         Xzh = np.column_stack([np.ones(mh.sum()), ZH[mh]])
         bh, seh = lm.nw_multi(yh[mh], Xzh, spec.nw_lags)
-        r2_refit = 1.0 - ((yh[mh] - Xzh @ bh) ** 2).sum() / ((yh[mh] - yh[mh].mean()) ** 2).sum()
+        r2_refit = _r_squared(yh[mh], Xzh @ bh, float(yh[mh].mean()))
         gamma_h, t_h = bh[1:], (bh[1:] - bz[1:]) / np.sqrt(sez[1:] ** 2 + seh[1:] ** 2)
 
     b_raw, a_raw = raw_from_orth(par)
@@ -265,10 +386,12 @@ def static_fit(data: dict, spec: Spec) -> dict | None:
     return dict(summary=summary, coef=coef, par=par, path=path.dropna(subset=["actual"]), b_raw=b_raw)
 
 
-def r2_only(data: dict, spec: Spec) -> tuple[float, float, float]:
+def r2_only(data: PreparedData, spec: Spec) -> tuple[float, float, float]:
     """(in-sample R2, adjusted R2, holdout OOS R2) — the cheap part of ``static_fit`` used by ladders."""
     F, y, _ = _series(data, spec)
     Fe, Fh = F.loc[spec.est[0]:spec.est[1]], F.loc[spec.hold[0]:spec.hold[1]]
+    if not _has_variable_estimation_target(Fe, y.reindex(Fe.index), spec.min_rows):
+        return (np.nan, np.nan, np.nan)
     par = lm.fit_window(Fe.to_numpy(float), y.reindex(Fe.index).to_numpy(float)[:, None], spec.min_rows, spec.min_rows)
     if par is None or np.isnan(par["r2"][0]):
         return (np.nan, np.nan, np.nan)
@@ -280,15 +403,15 @@ def r2_only(data: dict, spec: Spec) -> tuple[float, float, float]:
     m = ~np.isnan(yh)
     oos = np.nan
     if m.sum() >= (50 if spec.freq == "D" else 15):
-        oos = 1.0 - ((yh[m] - fit_h[m, 0]) ** 2).sum() / ((yh[m] - par["ybar"][0]) ** 2).sum()
+        oos = _r_squared(yh[m], fit_h[m, 0], par["ybar"][0])
     return r2, float(adj), float(oos)
 
 
-def ladder(data: dict, spec: Spec) -> pd.DataFrame:
+def ladder(data: PreparedData, spec: Spec) -> pd.DataFrame:
     """R2 as factors are added one by one in the spec's order."""
     rows = []
     for k in range(1, len(spec.factors) + 1):
-        sub = Spec(**{**spec.__dict__, "factors": spec.factors[:k]})
+        sub = replace(spec, factors=spec.factors[:k])
         r2, adj, oos = r2_only(data, sub)
         rows.append(dict(k=k, added=spec.factors[k - 1], r2_est=r2, adj_r2_est=adj, r2_oos_hold=oos))
     df = pd.DataFrame(rows)
@@ -296,15 +419,15 @@ def ladder(data: dict, spec: Spec) -> pd.DataFrame:
     return df
 
 
-def rank_by_incremental_r2(data: dict, spec: Spec) -> list[str]:
+def rank_by_incremental_r2(data: PreparedData, spec: Spec) -> list[str]:
     """Greedy forward ordering on the estimation window: MKT first, then whichever factor adds the most R2."""
     pool = [f for f in spec.factors if f != "MKT"]
     chosen = ["MKT"] if "MKT" in spec.factors else []
     while pool:
-        best, best_r2 = None, -np.inf
+        best, best_r2 = pool[0], -np.inf
         for f in pool:
             r2 = r2_only(data, Spec(**{**spec.__dict__, "factors": tuple(chosen + [f])}))[0]
-            if r2 > best_r2:
+            if np.isfinite(r2) and r2 > best_r2:
                 best, best_r2 = f, r2
         chosen.append(best)
         pool.remove(best)
@@ -314,26 +437,40 @@ def rank_by_incremental_r2(data: dict, spec: Spec) -> list[str]:
 # ----------------------------------------------------------------------------------------------------------
 # collinearity
 # ----------------------------------------------------------------------------------------------------------
-def collinearity(data: dict, spec: Spec) -> dict:
+def collinearity(data: PreparedData, spec: Spec) -> dict:
     """VIF of each raw factor and the condition number of the standardised factor matrix (estimation window)."""
     F, _, _ = _series(data, spec)
     X = F.loc[spec.est[0]:spec.est[1]].dropna()
-    if len(spec.factors) < 2 or len(X) < 10:
+    if len(X) < 10:
         return dict(vif=pd.DataFrame(dict(factor=list(spec.factors), VIF=1.0)), cond=1.0, corr=X.corr())
     corr = X.corr()
+    variable = X.std(ddof=1) > 0
+    constants = variable.index[~variable].tolist()
+    active = variable.index[variable].tolist()
+    vif_by_factor = pd.Series(np.inf, index=spec.factors, dtype=float)
+    if len(active) == 1:
+        vif_by_factor.loc[active[0]] = 1.0
+        return dict(vif=vif_by_factor.rename("VIF").rename_axis("factor").reset_index(),
+                    cond=np.inf if constants else 1.0, corr=corr)
+    if not active:
+        return dict(vif=vif_by_factor.rename("VIF").rename_axis("factor").reset_index(),
+                    cond=np.inf, corr=corr)
+    active_corr = corr.loc[active, active]
     try:
-        vif = np.diag(np.linalg.inv(corr.to_numpy()))
+        vif = np.diag(np.linalg.inv(active_corr.to_numpy()))
     except np.linalg.LinAlgError:
-        vif = np.full(len(corr), np.inf)
-    ev = np.linalg.eigvalsh(corr.to_numpy())
+        vif = np.full(len(active), np.inf)
+    vif_by_factor.loc[active] = vif
+    ev = np.linalg.eigvalsh(active_corr.to_numpy())
     cond = float(np.sqrt(ev.max() / max(ev.min(), 1e-12)))
-    return dict(vif=pd.DataFrame(dict(factor=corr.index, VIF=vif)), cond=cond, corr=corr)
+    return dict(vif=vif_by_factor.rename("VIF").rename_axis("factor").reset_index(),
+                cond=np.inf if constants else cond, corr=corr)
 
 
 # ----------------------------------------------------------------------------------------------------------
 # rolling model, causal attribution, risk shares
 # ----------------------------------------------------------------------------------------------------------
-def rolling(data: dict, spec: Spec) -> dict:
+def rolling(data: PreparedData, spec: Spec) -> dict:
     F, y, rf = _series(data, spec)
     idx = F.index
     Fv = F.to_numpy(float)
@@ -386,13 +523,122 @@ def rolling(data: dict, spec: Spec) -> dict:
     return dict(betas=betas, r2=r2, monthly=monthly, risk=pd.DataFrame(risk), causal=oos_daily)
 
 
+def compare_scenarios(
+    data: PreparedData,
+    scenarios: tuple[tuple[str, Spec], ...],
+) -> pd.DataFrame:
+    """Fit named scenarios and return a compact, comparable metrics table."""
+    if not scenarios:
+        raise ValueError("Provide at least one scenario.")
+    names = [name for name, _ in scenarios]
+    if any(not isinstance(name, str) or not name.strip() for name in names):
+        raise ValueError("Scenario names must be non-empty strings.")
+    names = [name.strip() for name in names]
+    if len(names) != len(set(names)):
+        raise ValueError("Scenario names must be non-empty and unique.")
+
+    rows = []
+    for name, spec in scenarios:
+        result = static_fit(data, spec)
+        if result is None:
+            rows.append(dict(
+                scenario=name,
+                target=spec.target,
+                n_factors=len(spec.factors),
+                factors=" → ".join(spec.factors),
+                status="insufficient observations",
+            ))
+            continue
+        summary = result["summary"]
+        rows.append(dict(
+            scenario=name,
+            target=spec.target,
+            n_factors=len(spec.factors),
+            factors=" → ".join(spec.factors),
+            status="fit",
+            r2_est=summary["r2_est"],
+            adj_r2_est=summary["adj_r2_est"],
+            r2_oos_hold=summary["r2_oos_hold"],
+            r2_hold_refit=summary["r2_hold_refit"],
+            resid_vol_ann=summary["resid_vol_ann"],
+            alpha_ann=summary["alpha_ann"],
+        ))
+
+    table = pd.DataFrame(rows)
+    metric_columns = (
+        "r2_est",
+        "adj_r2_est",
+        "r2_oos_hold",
+        "r2_hold_refit",
+        "resid_vol_ann",
+        "alpha_ann",
+    )
+    for column in metric_columns:
+        if column not in table:
+            table[column] = np.nan
+    table["delta_oos_vs_first"] = table["r2_oos_hold"] - table["r2_oos_hold"].iloc[0]
+    return table
+
+
+def residual_diagnostics(result: dict, max_lags: int = 10) -> pd.DataFrame:
+    """Summarize estimation-window residual checks for one static fit."""
+    if max_lags < 1:
+        raise ValueError("At least one residual-test lag is required.")
+    residuals = result["path"].loc[lambda frame: frame["sample"] == "estimation", "resid"].dropna().to_numpy(float)
+    if len(residuals) < 30:
+        return pd.DataFrame([{
+            "diagnostic": "Residual tests",
+            "statistic": np.nan,
+            "p_value": np.nan,
+            "observations": len(residuals),
+            "note": "At least 30 estimation residuals are required.",
+        }])
+
+    lags = min(max_lags, max(1, len(residuals) // 5))
+    nonconstant = float(np.var(residuals)) > 0
+    rows = [{
+        "diagnostic": "Durbin-Watson",
+        "statistic": lm.durbin_watson(residuals) if nonconstant else np.nan,
+        "p_value": np.nan,
+        "observations": len(residuals),
+        "note": "Near 2 indicates little first-order residual autocorrelation.",
+    }]
+    if nonconstant:
+        lb_stat, lb_p = lm.ljung_box(residuals, lags)
+        rows.append({
+            "diagnostic": f"Ljung-Box (lag {lags})",
+            "statistic": lb_stat,
+            "p_value": lb_p,
+            "observations": len(residuals),
+            "note": "Small p-value suggests residual autocorrelation.",
+        })
+        if float(np.var(residuals ** 2)) > 0:
+            arch_stat, arch_p = lm.arch_lm(residuals, lags)
+            rows.append({
+                "diagnostic": f"ARCH LM (lag {lags})",
+                "statistic": arch_stat,
+                "p_value": arch_p,
+                "observations": len(residuals),
+                "note": "Small p-value suggests time-varying residual variance.",
+            })
+    jb = lm.stats.jarque_bera(residuals)
+    rows.append({
+        "diagnostic": "Jarque-Bera",
+        "statistic": float(jb.statistic),
+        "p_value": float(jb.pvalue),
+        "observations": len(residuals),
+        "note": "Small p-value indicates non-normal residuals.",
+    })
+    return pd.DataFrame(rows)
+
+
 # ----------------------------------------------------------------------------------------------------------
 # reproduction check against factor_lens_local/models
 # ----------------------------------------------------------------------------------------------------------
-def check_against_cache(data: dict, targets: list[str] | None = None, tol: float = 1e-6) -> pd.DataFrame:
+def check_against_cache(data: PreparedData, targets: list[str] | None = None, tol: float = 1e-6) -> pd.DataFrame:
     """Re-fit the default (primary-model, static) spec and compare with the cached notebook-04 tables."""
-    fit_c = pd.read_parquet(MODEL_ROOT / "static_fit.parquet").set_index("target")
-    coef_c = pd.read_parquet(MODEL_ROOT / "static_coef.parquet")
+    fit_c = pd.read_parquet(data.model_root / "static_fit.parquet").set_index("target")
+    coef_c = pd.read_parquet(data.model_root / "static_coef.parquet")
     rows = []
     for t in targets or list(fit_c.index):
         res = static_fit(data, Spec(target=t, factors=tuple(lm.MODELS[lm.PRIMARY_MODEL])))
