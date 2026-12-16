@@ -23,14 +23,14 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from factor_lens import linear_model as lm  # noqa: E402
+from factor_lens.universe import BASKET_LABELS  # noqa: E402
 
 BASE = Path(os.environ.get("FACTOR_LENS_LOCAL", ROOT / "factor_lens_local"))
 CLEAN_ROOT = BASE / "clean" / f"{lm.CLEAN_VERSION}__{lm.RAW_VERSION}"
 FAC_ROOT = BASE / "factors" / f"{lm.FACTOR_VERSION}__{lm.CLEAN_VERSION}__{lm.RAW_VERSION}"
 MODEL_ROOT = BASE / "models" / f"{lm.MODEL_VERSION}__{lm.FACTOR_VERSION}__{lm.CLEAN_VERSION}__{lm.RAW_VERSION}"
 
-AI_LAYERS = ["compute_chips", "network_servers", "hyperscalers_software", "datacenter_neocloud",
-             "power_generation", "grid_electrical", "nuclear_uranium"]
+AI_LAYERS = list(BASKET_LABELS)
 TIER_ORDER = {"distant": 0, "adjacent": 1, "close": 2}
 DEFAULT_PRESET = lm.PRIMARY_MODEL
 
@@ -82,15 +82,21 @@ def target_table(data: dict) -> pd.DataFrame:
     uni = data["universe"]
     rows = []
     for b in data["baskets"].columns:
-        if b in AI_LAYERS:
-            grp = "AI layer basket"
+        fixed_history = b.endswith("_fixed")
+        layer_name = b[:-6] if fixed_history else b
+        if layer_name in AI_LAYERS:
+            grp = "AI layer basket (fixed history)" if fixed_history else "AI layer basket (dynamic)"
+            layer = layer_name
         elif b in ("ALL", "ALL_core"):
             grp = "AI aggregate basket"
+            layer = grp
         elif b.startswith("ALL_core_ex"):
             grp = "Overlap-free yardstick"
+            layer = grp
         else:
             grp = "Validation portfolio"
-        rows.append(dict(target=b, kind="basket", name=b.replace("_", " "), layer=b if b in AI_LAYERS else grp,
+            layer = grp
+        rows.append(dict(target=b, kind="basket", name=b.replace("_", " "), layer=layer,
                          sector="", group=grp, weighting="equal"))
     controls = set(lm.NON_AI_CONTROL_STOCKS)
     for t in data["rx"].columns:

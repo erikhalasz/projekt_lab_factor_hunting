@@ -36,6 +36,34 @@ Each module keeps its run configuration near the top. Change dates, cache
 versions, factor sets, and model settings there rather than changing internal
 functions.
 
+## AI basket design and validation
+
+The canonical candidate lists, labels, and per-layer minimum constituent
+counts live in `src/factor_lens/universe.py`. Notebook 01 adds those candidates
+to the next data download; it does not download anything unless that notebook
+is run. The lists separate compute chips, semiconductor supply chain,
+networking/servers, hyperscalers, AI software, data-center real estate,
+neocloud hosting, power generation, grid/electrical equipment, cooling,
+nuclear supply chain, and advanced nuclear developers.
+
+Notebook 03 produces dynamic equal-weight baskets from currently observed
+returns and `_fixed` variants restricted to names with at least 98% return
+coverage in the estimation window. A layer return is missing unless its
+declared minimum number of constituents has returns that day. `ALL` uses a
+dynamic aggregate; `ALL_core` is its fixed-history counterpart. The
+`basket_quality` and `basket_members` outputs disclose the counts, coverage,
+and fixed-history inclusion decisions. These fixed-history variants are
+estimation-window robustness cohorts, not point-in-time historical portfolios.
+
+Notebook 04's rolling-model holdout results are also split into calendar-year
+rows (`holdout_2024`, etc.). Each daily rolling prediction uses the preceding
+252 trading days; the year slices are diagnostics within the same holdout, not
+independent tests or separate model-selection periods.
+
+After changing universe or basket definitions, rerun notebooks 01–04 in order
+to download missing candidates and regenerate dependent outputs. Until then,
+the committed cached outputs remain from the previous basket definitions.
+
 Notebook `03b` uses notebook `03`'s accepted `C_all` factor shortlist as its
 candidate pool. It chooses an ordered factor set separately for each stock by
 forward BIC selection, with `MKT` fixed first, then fits orthogonalization

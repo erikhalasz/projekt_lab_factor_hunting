@@ -12,6 +12,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .universe import BASKET_TICKERS
+
+
 # ---- Date range -------------------------------------------------------------
 START = "2016-01-01"
 END_INCLUSIVE = "2026-10-01"
@@ -237,6 +240,7 @@ def build_universe(P):
         add(AI_CHAIN_EXTRA, "ai_chain_extra")
         add(INDEX_SERIES, "index_rate_fx")
         add(EXTRA_ETFS, "extra_etf")
+    add(BASKET_TICKERS, "ai_basket_candidate")
 
     rows = []
     for t, d in info.items():

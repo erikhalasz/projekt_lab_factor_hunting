@@ -103,7 +103,7 @@ def target_label(t: str) -> str:
 # ----------------------------------------------------------------------------------------------------------
 def target_picker(key: str, default: str = "ALL_core") -> str:
     scopes = {
-        "AI baskets (layers, ALL, ALL_core, yardsticks)": TARGETS["kind"] == "basket",
+        "AI baskets (dynamic/fixed layers, aggregates, yardsticks)": TARGETS["kind"] == "basket",
         "AI basket members": TARGETS["group"] == "AI basket member",
         "Non-AI controls": TARGETS["group"] == "Non-AI control",
         "Full universe (stocks)": TARGETS["kind"] == "stock",

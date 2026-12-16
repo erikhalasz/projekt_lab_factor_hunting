@@ -14,6 +14,12 @@ import matplotlib
 import matplotlib.pyplot as plt
 from scipy.cluster.hierarchy import linkage, leaves_list, fcluster, dendrogram
 from scipy.spatial.distance import squareform
+from .universe import (
+    BASKET_LABELS,
+    BASKET_MEMBERS,
+    BASKET_MIN_MEMBERS,
+    FACTOR_BASKET_OVERLAP,
+)
 
 try:
     display
@@ -32,7 +38,7 @@ HOLD_START, HOLD_END = "2024-01-02", "2026-10-01"
 
 FORCE_RECOMPUTE = False
 SHOW_FIGURES    = True
-CODE_VERSION    = "r6"      # bump when the analysis LOGIC changes (part of the cache key)
+CODE_VERSION    = "r7"      # bump when the analysis LOGIC changes (part of the cache key)
 
 CFG = dict(
     min_coverage=0.98,            # factor must have >= 98% valid days inside the estimation window
@@ -43,7 +49,6 @@ CFG = dict(
     nw_lags=5,                    # Newey-West lags (Bartlett kernel)
     vif_watch=5.0, vif_bad=10.0, cond_bad=30.0,
     sl_pair_max=0.70, sl_vif_max=5.0, sl_bucket_resid=0.50, sl_k_max=8,   # draft shortlist rules
-    basket_min_names=2,
     n_top_pairs=12, n_lag_pairs=15,
     boot_B=500, boot_block=20, boot_seed=2026, ci_level=0.95,   # block bootstrap for the staged R2
     ladder_min_est=100, ladder_min_hold=50, ladder_min_effect=0.01,   # '*' needs the CI to exclude 0 AND |increment| >= 0.01
@@ -59,31 +64,16 @@ EPISODES = {
     "holdout_2024+": (HOLD_START, HOLD_END),
 }
 
-# Draft AI basket by layer (chosen with hindsight - state this in the report). Equal-weighted, daily rebalanced;
-# a name joins the average on its first valid return. Edit freely.
-BASKET = {
-    "compute_chips":         ["NVDA", "AMD", "AVGO", "TSM", "MRVL", "MU", "ARM"],
-    "network_servers":       ["ANET", "CRDO", "COHR", "SMCI", "DELL", "CLS"],
-    "hyperscalers_software": ["MSFT", "GOOGL", "AMZN", "META", "ORCL"],
-    "datacenter_neocloud":   ["EQIX", "DLR", "CRWV", "NBIS", "IREN", "APLD"],
-    "power_generation":      ["VST", "CEG", "NRG", "TLN"],
-    "grid_electrical":       ["GEV", "ETN", "VRT", "PWR", "HUBB", "POWL"],
-    "nuclear_uranium":       ["CCJ", "OKLO", "SMR", "BWXT", "LEU"],
-}
+BASKET = BASKET_MEMBERS
+MIN_ALL_BASKET_MEMBERS = 10
+MIN_ALL_CORE_MEMBERS = 10
 # AI-theme ETFs hold the same stocks as the basket -> benchmarks, NOT candidate factors (circular)
 THEME_ETFS = ["AIQ", "CHAT", "WTAI", "THNQ", "IDGT", "IGPT", "QTUM", "IVES", "SOXQ"]
 
 # Basket layers whose stocks are (largely) HELD by the factor's ETF legs. Correlations between such a factor and those layers
 # are partly mechanical, so relevance is also measured against the basket EXCLUDING the overlapping layers.
 # Approximate (from knowledge of the ETFs' holdings) - edit if you know better.
-OVERLAP = {
-    "SEMI": ["compute_chips"], "SEMI_SOXX": ["compute_chips"], "SEMI_SOXQ": ["compute_chips"], "ROBO": ["compute_chips"],
-    "SOFT": ["hyperscalers_software"], "CLOUD": ["hyperscalers_software"],
-    "INFRA": ["datacenter_neocloud"],
-    "UTIL": ["power_generation"], "POWER": ["power_generation"],
-    "GRID": ["grid_electrical"], "CAPEX": ["grid_electrical"],
-    "URANIUM": ["nuclear_uranium"], "URANIUM_MINERS": ["nuclear_uranium"],
-}
+OVERLAP = FACTOR_BASKET_OVERLAP
 
 # A-priori "AI-closeness" of each factor (edit freely):
 #   distant  - macro, rates, credit, FX, volatility, commodities, style: no AI-specific exposure by construction
@@ -496,29 +486,110 @@ def nw_partial(y, x, m, lags):
 
 
 def build_baskets(rx):
-    members, rows, core = {}, [], []
+    members, member_rows, quality_rows, B, counts = {}, [], [], {}, {}
     est = rx.loc[EST_START:EST_END]
     for layer, names in BASKET.items():
         present = [t for t in names if t in rx.columns]
+        minimum = BASKET_MIN_MEMBERS[layer]
+        fixed_members = []
         for t in names:
             inn = t in rx.columns
-            is_core = bool(inn and est[t].notna().mean() >= CFG["min_coverage"])
-            rows.append(dict(layer=layer, ticker=t, in_data=inn, core=is_core,
-                             first_valid=rx[t].first_valid_index() if inn else pd.NaT))
-            if is_core:
-                core.append(t)
+            est_coverage = float(est[t].notna().mean()) if inn else np.nan
+            is_fixed = bool(inn and est_coverage >= CFG["min_coverage"])
+            member_rows.append(dict(
+                layer=layer,
+                ticker=t,
+                in_data=inn,
+                core=is_fixed,
+                fixed_member=is_fixed,
+                est_coverage=est_coverage,
+                first_valid=rx[t].first_valid_index() if inn else pd.NaT,
+            ))
+            if is_fixed:
+                fixed_members.append(t)
         members[layer] = present
         if len(present) < len(names):
             print(f"WARNING: {layer}: not in data -> {sorted(set(names) - set(present))}")
-    members["ALL"] = sorted({t for v in members.values() for t in v})
-    members["ALL_core"] = sorted(set(core))
-    B, counts = {}, {}
-    for layer, present in members.items():
-        sub = rx[present]
-        n = sub.notna().sum(axis=1)
-        B[layer] = sub.mean(axis=1).where(n >= CFG["basket_min_names"])
-        counts[layer] = n
-    return pd.DataFrame(B), pd.DataFrame(counts), pd.DataFrame(rows), members
+        dynamic_count = rx[present].notna().sum(axis=1) if present else pd.Series(0, index=rx.index)
+        dynamic = rx[present].mean(axis=1).where(dynamic_count >= minimum) if present else pd.Series(np.nan, index=rx.index)
+        B[layer] = dynamic
+        counts[layer] = dynamic_count
+
+        fixed_count = rx[fixed_members].notna().sum(axis=1) if fixed_members else pd.Series(0, index=rx.index)
+        fixed = (
+            rx[fixed_members].mean(axis=1).where(fixed_count >= minimum)
+            if len(fixed_members) >= minimum
+            else pd.Series(np.nan, index=rx.index)
+        )
+        if len(fixed_members) >= minimum:
+            B[f"{layer}_fixed"] = fixed
+            counts[f"{layer}_fixed"] = fixed_count
+
+        quality_rows.append(dict(
+            basket=layer,
+            label=BASKET_LABELS[layer],
+            configured_members=len(names),
+            available_members=len(present),
+            fixed_history_members=len(fixed_members),
+            minimum_members=minimum,
+            dynamic_valid_estimation_days=int(dynamic.loc[EST_START:EST_END].notna().sum()),
+            fixed_valid_estimation_days=int(fixed.loc[EST_START:EST_END].notna().sum()),
+            dynamic_valid_holdout_days=int(dynamic.loc[HOLD_START:HOLD_END].notna().sum()),
+            fixed_valid_holdout_days=int(fixed.loc[HOLD_START:HOLD_END].notna().sum()),
+        ))
+
+    all_members = sorted({ticker for layer_members in members.values() for ticker in layer_members})
+    all_fixed_members = sorted({
+        row["ticker"] for row in member_rows if row["fixed_member"]
+    })
+    members["ALL"] = all_members
+    members["ALL_core"] = all_fixed_members
+
+    all_count = rx[all_members].notna().sum(axis=1) if all_members else pd.Series(0, index=rx.index)
+    all_minimum = max(MIN_ALL_BASKET_MEMBERS, int(np.ceil(len(all_members) * 0.5)))
+    B["ALL"] = rx[all_members].mean(axis=1).where(all_count >= all_minimum) if all_members else pd.Series(np.nan, index=rx.index)
+    counts["ALL"] = all_count
+
+    core_count = rx[all_fixed_members].notna().sum(axis=1) if all_fixed_members else pd.Series(0, index=rx.index)
+    B["ALL_core"] = (
+        rx[all_fixed_members].mean(axis=1).where(core_count >= MIN_ALL_CORE_MEMBERS)
+        if len(all_fixed_members) >= MIN_ALL_CORE_MEMBERS
+        else pd.Series(np.nan, index=rx.index)
+    )
+    counts["ALL_core"] = core_count
+    quality_rows.extend([
+        dict(
+            basket="ALL",
+            label="All AI-infrastructure candidates (dynamic)",
+            configured_members=len(all_members),
+            available_members=len(all_members),
+            fixed_history_members=len(all_fixed_members),
+            minimum_members=all_minimum,
+            dynamic_valid_estimation_days=int(B["ALL"].loc[EST_START:EST_END].notna().sum()),
+            fixed_valid_estimation_days=int(B["ALL_core"].loc[EST_START:EST_END].notna().sum()),
+            dynamic_valid_holdout_days=int(B["ALL"].loc[HOLD_START:HOLD_END].notna().sum()),
+            fixed_valid_holdout_days=int(B["ALL_core"].loc[HOLD_START:HOLD_END].notna().sum()),
+        ),
+        dict(
+            basket="ALL_core",
+            label="All AI-infrastructure candidates (fixed estimation-history)",
+            configured_members=len(all_members),
+            available_members=len(all_fixed_members),
+            fixed_history_members=len(all_fixed_members),
+            minimum_members=MIN_ALL_CORE_MEMBERS,
+            dynamic_valid_estimation_days=int(B["ALL"].loc[EST_START:EST_END].notna().sum()),
+            fixed_valid_estimation_days=int(B["ALL_core"].loc[EST_START:EST_END].notna().sum()),
+            dynamic_valid_holdout_days=int(B["ALL"].loc[HOLD_START:HOLD_END].notna().sum()),
+            fixed_valid_holdout_days=int(B["ALL_core"].loc[HOLD_START:HOLD_END].notna().sum()),
+        ),
+    ])
+    return (
+        pd.DataFrame(B),
+        pd.DataFrame(counts),
+        pd.DataFrame(member_rows),
+        pd.DataFrame(quality_rows),
+        members,
+    )
 
 
 def overlap_baskets(rx, members):
@@ -527,7 +598,8 @@ def overlap_baskets(rx, members):
         excl = {t for l in layers for t in BASKET.get(l, [])}
         names = [t for t in members["ALL"] if t not in excl]
         sub = rx[names]
-        out[f] = sub.mean(axis=1).where(sub.notna().sum(axis=1) >= CFG["basket_min_names"])
+        minimum = max(MIN_ALL_CORE_MEMBERS, int(np.ceil(len(names) * 0.5)))
+        out[f] = sub.mean(axis=1).where(sub.notna().sum(axis=1) >= minimum)
     return out
 
 
@@ -652,7 +724,8 @@ def union_overlap_basket(rx, members, accepted):
     excl = {t for l in layers for t in BASKET.get(l, [])}
     names = [t for t in members["ALL_core"] if t not in excl]
     sub = rx[names] if names else rx.iloc[:, :0]
-    s_ = sub.mean(axis=1).where(sub.notna().sum(axis=1) >= CFG["basket_min_names"]) if names else pd.Series(np.nan, index=rx.index)
+    minimum = max(MIN_ALL_CORE_MEMBERS, int(np.ceil(len(names) * 0.5)))
+    s_ = sub.mean(axis=1).where(sub.notna().sum(axis=1) >= minimum) if names else pd.Series(np.nan, index=rx.index)
     return s_.rename("ALL_core_ex_union_overlap"), layers, names
 
 
@@ -980,12 +1053,13 @@ def run_analysis(cl):
 
     # ---- AI baskets + relevance ----------------------------------------------------------------------------------------------
     rx = cl["returns_excess"]
-    B, counts, members_tbl, members = build_baskets(rx)
+    B, counts, members_tbl, quality_tbl, members = build_baskets(rx)
     B = B.reindex(Fn.index)
     bbeta = market_betas(B, mkt)
     Bn = pd.DataFrame({c: B[c] - bbeta[c] * mkt for c in B.columns})
     Bex = {f: s_.reindex(Fn.index) for f, s_ in overlap_baskets(rx, members).items()}
     R["baskets"], R["basket_counts"], R["basket_members"] = B, counts.reindex(Fn.index), members_tbl
+    R["basket_quality"] = quality_tbl
     mrows = []
     for c in B.columns:
         for per, (a, b) in (("estimation", (EST_START, EST_END)), ("holdout", (HOLD_START, HOLD_END))):
@@ -1098,7 +1172,10 @@ def run_analysis(cl):
 
 def cache_key(clean_key):
     payload = json.dumps(dict(code=CODE_VERSION, cfg=CFG, est=(EST_START, EST_END), hold=(HOLD_START, HOLD_END),
-                              basket=BASKET, theme=THEME_ETFS, episodes=EPISODES, catalog=CATALOG,
+                              basket=BASKET, basket_min_members=BASKET_MIN_MEMBERS,
+                              basket_labels=BASKET_LABELS,
+                              minimum_all_members=(MIN_ALL_BASKET_MEMBERS, MIN_ALL_CORE_MEMBERS),
+                              theme=THEME_ETFS, episodes=EPISODES, catalog=CATALOG,
                               designated=DESIGNATED_PAIRS, ladder=LADDER, ai_tier=AI_TIER, overlap=OVERLAP,
                               model_sets=MODEL_SET_NAMES, clean=clean_key), sort_keys=True, default=str)
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
@@ -1113,7 +1190,7 @@ def save_results(out_root, R, key):
                  "eigen_summary", "stability", "rolling_pair_summary", "regimes", "regime_pairs", "relevance",
                  "theme_leakage", "shortlist", "market_betas", "robustness", "lag_corr", "basket_members", "rel_score",
                  "rel_ex_overlap", "ai_exposure", "model_sets", "shortlists_by_set", "model_explain", "market_proxy", "explain_basket_info", "ladder_stages", "ladder_r2", "ladder_stock_r2",
-                 "ladder_diag", "ladder_yardstick_info", "ladder_stock_skipped"]:
+                 "ladder_diag", "ladder_yardstick_info", "ladder_stock_skipped", "basket_quality"]:
         R[name].to_csv(out_root / f"{name}.csv", index=False)
     for name in ["corr_raw_pearson", "corr_raw_spearman", "corr_raw_winsor", "corr_neu_pearson", "corr_neu_spearman",
                  "corr_neu_winsor", "rel_est_corr", "rel_hold_corr", "rel_delta", "rel_hold_corr_fixedbeta"]:
@@ -1372,6 +1449,8 @@ def print_report(R):
         _show(R["regime_pairs"], 40)
     print("\n=== 12. THE AI BASKET ===")
     print(R["basket_members"].to_string(index=False))
+    print("\nBasket coverage and inclusion diagnostics:")
+    _show(R["basket_quality"])
     _show(R["basket_market"])
     print("\n=== 13. RELEVANCE: corr(basket, factor), both market-neutral ===")
     print("Estimation: market removed with the estimation-window beta. Holdout: market removed with a beta RE-FITTED INSIDE the holdout.")
@@ -1484,7 +1563,7 @@ STAGE_COLORS = {'S0_market_only': '#4C78A8', 'S1_macro': '#72B7B2', 'S2_style': 
 def plot_ladder_r2_stack(results, metric='r2_oos'):
     ladder = results['ladder_r2'].copy()
     stages = list(ladder['stage'].drop_duplicates())
-    preferred = ['ALL_core', 'ALL_core_ex_ladder_overlap', 'compute_chips', 'network_servers', 'hyperscalers_software', 'datacenter_neocloud', 'power_generation', 'grid_electrical', 'nuclear_uranium']
+    preferred = ['ALL_core', 'ALL_core_ex_ladder_overlap', 'compute_chips', 'network_servers', 'hyperscalers', 'ai_software', 'power_generation', 'grid_electrical', 'cooling']
     available = list(ladder['basket'].drop_duplicates())
     baskets = [b for b in preferred if b in available] + [b for b in available if b not in preferred]
     r2 = ladder.pivot(index='basket', columns='stage', values=metric).reindex(index=baskets, columns=stages)

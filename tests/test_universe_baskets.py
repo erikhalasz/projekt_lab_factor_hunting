@@ -1,0 +1,143 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT / "src"))
+
+from factor_lens import data_download, factor_correlation, linear_model
+from factor_lens.universe import BASKET_TICKERS
+from app.engine import target_table
+
+
+class BasketConstructionTests(unittest.TestCase):
+    def test_dynamic_basket_keeps_late_entry_out_of_fixed_history_variant(self):
+        dates = pd.DatetimeIndex([
+            "2017-01-03",
+            "2017-01-04",
+            "2017-01-05",
+            "2017-01-06",
+            "2024-01-02",
+        ])
+        returns = pd.DataFrame(
+            {
+                "NVDA": [0.01, 0.02, 0.03, 0.04, 0.05],
+                "AMD": [0.02, 0.03, 0.04, 0.05, 0.06],
+                "AVGO": [0.03, 0.04, 0.05, 0.06, np.nan],
+                "MRVL": [0.04, 0.05, 0.06, 0.07, np.nan],
+                "ARM": [np.nan, np.nan, np.nan, np.nan, 0.10],
+            },
+            index=dates,
+        )
+
+        baskets, counts, members, quality, _ = factor_correlation.build_baskets(returns)
+
+        self.assertIn("compute_chips_fixed", baskets.columns)
+        self.assertFalse(bool(members.set_index("ticker").at["ARM", "fixed_member"]))
+        self.assertTrue(pd.notna(baskets.at[dates[-1], "compute_chips"]))
+        self.assertTrue(pd.isna(baskets.at[dates[-1], "compute_chips_fixed"]))
+        self.assertEqual(int(counts.at[dates[-1], "compute_chips"]), 3)
+        self.assertEqual(
+            int(quality.set_index("basket").at["compute_chips", "fixed_history_members"]),
+            4,
+        )
+
+    def test_app_groups_fixed_history_targets_separately(self):
+        dates = pd.DatetimeIndex(["2017-01-03", "2017-01-04", "2017-01-05"])
+        returns = pd.DataFrame(
+            {
+                ticker: [0.01, 0.02, 0.03]
+                for ticker in ("NVDA", "AMD", "AVGO", "MRVL")
+            },
+            index=dates,
+        )
+        baskets, _, members, _, _ = factor_correlation.build_baskets(returns)
+        universe = pd.DataFrame(
+            {
+                "sector": "",
+                "wiki_sector": "",
+                "quoteType": "EQUITY",
+                "longName": "",
+            },
+            index=returns.columns,
+        )
+
+        targets = target_table(
+            {
+                "baskets": baskets,
+                "members": members,
+                "universe": universe,
+                "rx": returns,
+            }
+        ).set_index("target")
+
+        self.assertEqual(
+            targets.at["compute_chips_fixed", "group"],
+            "AI layer basket (fixed history)",
+        )
+        self.assertEqual(targets.at["compute_chips_fixed", "layer"], "compute_chips")
+
+    def test_linear_model_treats_fixed_target_as_its_underlying_layer(self):
+        dates = pd.DatetimeIndex(["2017-01-03", "2017-01-04", "2017-01-05"])
+        returns = pd.DataFrame(
+            {
+                ticker: [0.01, 0.02, 0.03]
+                for ticker in ("NVDA", "AMD", "AVGO", "MRVL")
+            },
+            index=dates,
+        )
+        baskets, _, members, _, _ = factor_correlation.build_baskets(returns)
+
+        _, kinds, layers = linear_model.build_targets(
+            {"B": baskets, "rx": returns, "members": members}
+        )
+
+        self.assertEqual(kinds["compute_chips_fixed"], "basket")
+        self.assertEqual(layers["compute_chips_fixed"], "compute_chips")
+
+
+class DownloadUniverseTests(unittest.TestCase):
+    def test_basket_candidates_are_added_to_universe_without_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            universe_dir = root / "universe"
+            universe_dir.mkdir()
+            pd.DataFrame(
+                columns=["Symbol", "Security", "GICS Sector", "Date added"]
+            ).to_csv(universe_dir / "sp500_constituents.csv", index=False)
+            pd.DataFrame(
+                columns=["Effective Date", "Added Ticker", "Removed Ticker"]
+            ).to_csv(universe_dir / "sp500_changes.csv", index=False)
+            paths = {"universe": universe_dir}
+
+            universe = data_download.build_universe(paths)
+
+        self.assertTrue(set(BASKET_TICKERS).issubset(universe.index))
+        self.assertIn(
+            "ai_basket_candidate",
+            universe.at["SNOW", "groups"].split(";"),
+        )
+
+
+class WalkForwardPeriodTests(unittest.TestCase):
+    def test_holdout_is_partitioned_by_calendar_year_and_clipped_to_configured_end(self):
+        dates = pd.date_range("2023-12-29", "2026-10-01", freq="D")
+
+        result = linear_model.periods(dates)
+
+        self.assertEqual(
+            result["holdout_2024"],
+            (pd.Timestamp("2024-01-02"), pd.Timestamp("2024-12-31")),
+        )
+        self.assertEqual(
+            result["holdout_2026"],
+            (pd.Timestamp("2026-01-01"), pd.Timestamp("2026-10-01")),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

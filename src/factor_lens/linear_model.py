@@ -13,6 +13,7 @@ import pandas as pd
 import matplotlib
 import matplotlib.pyplot as plt
 from scipy import stats
+from .universe import FACTOR_BASKET_OVERLAP
 
 try:
     display
@@ -32,7 +33,7 @@ HOLD_START, HOLD_END = "2024-01-02", "2026-10-01"
 
 FORCE_RECOMPUTE = False
 SHOW_FIGURES    = True
-CODE_VERSION    = "r5"
+CODE_VERSION    = "r6"
 
 # ---- the models: factor ORDER matters for orthogonalisation (earlier factors are removed from later ones) --------
 MODELS = {
@@ -43,11 +44,7 @@ MODELS = {
 }
 # Basket layers whose stocks are (largely) HELD by a factor's ETFs (approximate; same map as notebook 03). Used to build the
 # overlap-free yardstick baskets: ALL_core without the layers held by the model's own factors.
-OVERLAP = {
-    "SEMI": ["compute_chips"], "ROBO": ["compute_chips"], "SOFT": ["hyperscalers_software"], "CLOUD": ["hyperscalers_software"],
-    "INFRA": ["datacenter_neocloud"], "UTIL": ["power_generation"], "POWER": ["power_generation"],
-    "GRID": ["grid_electrical"], "CAPEX": ["grid_electrical"], "URANIUM": ["nuclear_uranium"],
-}
+OVERLAP = FACTOR_BASKET_OVERLAP
 PRIMARY_MODEL = "M3_plus_AI_close"
 BASELINE_MODEL = "M0_market_only"
 REPORT_MONTHS = None        # e.g. ["2026-07", "2026-08", "2026-09"]; None = the last 3 complete months
@@ -127,7 +124,14 @@ def build_targets(inp):
     Bx = pd.concat([B, pd.DataFrame(yard, index=B.index), pd.DataFrame(test_baskets, index=B.index)], axis=1)
     Y = pd.concat([Bx, rx[stocks].reindex(B.index)], axis=1)
     kind = pd.Series(["basket"] * Bx.shape[1] + ["stock"] * len(stocks), index=Y.columns)
-    lay = pd.Series([c if c in Bx.columns else layer.get(c, "") for c in Y.columns], index=Y.columns)
+    basket_layer = {
+        target: target[:-6] if target.endswith("_fixed") else target
+        for target in Bx.columns
+    }
+    lay = pd.Series(
+        [basket_layer.get(target, layer.get(target, "")) for target in Y.columns],
+        index=Y.columns,
+    )
     return Y, kind, lay
 
 
@@ -359,9 +363,22 @@ def _block_idx(T, block, rng):
 
 
 def periods(dates):
+    dates = pd.DatetimeIndex(dates)
     first = dates[0]
-    return {"pre_holdout": (first, pd.Timestamp(EST_END)), "holdout": (pd.Timestamp(HOLD_START), pd.Timestamp(HOLD_END)),
-            "all": (first, pd.Timestamp(HOLD_END))}
+    out = {
+        "pre_holdout": (first, pd.Timestamp(EST_END)),
+        "holdout": (pd.Timestamp(HOLD_START), pd.Timestamp(HOLD_END)),
+        "all": (first, pd.Timestamp(HOLD_END)),
+    }
+    holdout_dates = dates[
+        (dates >= pd.Timestamp(HOLD_START))
+        & (dates <= pd.Timestamp(HOLD_END))
+    ]
+    for year in sorted(set(holdout_dates.year)):
+        start = max(pd.Timestamp(f"{year}-01-01"), pd.Timestamp(HOLD_START))
+        end = min(pd.Timestamp(f"{year}-12-31"), pd.Timestamp(HOLD_END))
+        out[f"holdout_{year}"] = (start, end)
+    return out
 
 
 def oos_tables(Yv, dates, targets, e2, hist_mean, models):
@@ -771,7 +788,11 @@ def print_report(R):
     o = R["oos"]
     print("\n=== 5. THE ROLLING MODEL, OUT OF SAMPLE (every day explained with parameters from the window ending the day before) ===")
     print(f"R2_oos vs the trailing-window mean; {int(CFG['ci_level'] * 100)}% block-bootstrap CI; '*' = the increment over the previous model has a CI excluding 0 and |delta| >= {CFG['min_effect']}")
-    for per in ["pre_holdout", "holdout"]:
+    walk_forward_periods = sorted(
+        period for period in o["period"].unique()
+        if str(period).startswith("holdout_")
+    )
+    for per in ["pre_holdout", "holdout", *walk_forward_periods]:
         sub = o[(o["period"] == per) & o["target"].isin(R["targets"].query("kind == 'basket'")["target"])]
         if not len(sub):
             continue
@@ -789,8 +810,8 @@ def print_report(R):
         print(f"\nStocks, holdout, rolling {pm}: out-of-sample R2 and its gain over {s_['vs'].iloc[0]} with a {int(CFG['ci_level'] * 100)}% interval "
               f"('*' = interval excludes 0 and |gain| >= {CFG['min_effect']}); suspect histories excluded:")
         _show(s_.drop(columns=["sig", "vs"]).reset_index().sort_values("delta", ascending=False))
-    print("\nHOW TO READ THE BASKET TABLE: the increments of M2 on power_generation / grid_electrical / nuclear_uranium and of M3 on compute_chips / "
-          "hyperscalers_software are partly MECHANICAL (the factor ETFs hold those stocks). Use the ALL_core_ex_M2_overlap / ALL_core_ex_M3_overlap rows "
+    print("\nHOW TO READ THE BASKET TABLE: the increments of M2 on power_generation / grid_electrical / nuclear_supply_chain and of M3 on compute_chips / "
+          "semiconductor_supply_chain / hyperscalers / ai_software are partly MECHANICAL (the factor ETFs hold those stocks). Use the ALL_core_ex_M2_overlap / ALL_core_ex_M3_overlap rows "
           "(core names without the layers the model's own factors hold) as the non-circular test.")
 
     d = R["static_diag"]
@@ -839,7 +860,7 @@ def print_report(R):
         print(f"\nVariance shares in the 252-day window ending {last}:")
         print(s.round(2).to_string())
     print("\nREMINDERS: a factor model explains co-movement, not causation; factors are ETF spreads (see overlap in notebook 03); "
-          "the 2024-26 holdout is one regime; intervals ignore the estimation coefficients' own error in out-of-sample numbers.")
+          "annual holdout slices are diagnostics within the same holdout, not independent regimes; intervals ignore estimation-parameter uncertainty.")
 
 
 # Run after: res = get_results(). Uses attr_daily_baskets, so it also works after a cache hit.
@@ -860,7 +881,7 @@ def model_daily_frame(results, target, start=HOLD_START, end=HOLD_END):
 def plot_prediction_diagnostics(results, targets=None, start=HOLD_START, end=HOLD_END):
     """Scatter, cumulative-excess-return, and residual diagnostics for selected basket layers."""
     if targets is None:
-        preferred = ['ALL_core', 'compute_chips', 'grid_electrical', 'power_generation', 'nuclear_uranium', 'datacenter_neocloud']
+        preferred = ['ALL_core', 'compute_chips', 'network_servers', 'hyperscalers', 'power_generation', 'grid_electrical', 'cooling']
         available = set(results['attr_daily_baskets']['target'])
         targets = [t for t in preferred if t in available]
 
