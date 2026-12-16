@@ -1,0 +1,8 @@
+{
+  "estimation_start": "2017-01-03",
+  "estimation_end": "2023-12-29",
+  "holdout_start": "2024-01-02",
+  "holdout_end": "2026-10-01",
+  "minimum_holdout_observations_for_metrics": 30,
+  "model_type": "static OLS; selected factor sets and orthogonalization fixed before regression"
+}

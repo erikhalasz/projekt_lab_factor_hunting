@@ -1,0 +1,17 @@
+{
+  "candidate_set": "C_all",
+  "candidate_factors": [
+    "SIZE",
+    "LOWVOL",
+    "SOFT",
+    "SEMI",
+    "COPPER",
+    "GRID",
+    "HY"
+  ],
+  "estimation_start": "2017-01-03",
+  "estimation_end": "2023-12-29",
+  "holdout_end": "2026-10-01",
+  "max_factors_including_market": 8,
+  "minimum_bic_improvement": 2.0
+}

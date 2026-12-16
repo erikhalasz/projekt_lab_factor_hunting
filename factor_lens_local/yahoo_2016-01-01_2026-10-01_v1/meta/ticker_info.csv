@@ -620,3 +620,5 @@ ZTS,EQUITY,Zoetis Inc.,Zoetis Inc.,Healthcare,Drug Manufacturers - Specialty & G
 ^TYX,INDEX,Treasury Yield 30 Years,Treasury Yield 30 Years,,,,,USD,CGI,Cboe Indices,,,,,224860800000,,
 ^VIX,INDEX,CBOE Volatility Index,CBOE Volatility Index,,,,,USD,CXI,Cboe Indices,,,,,631267200000,,
 ^VIX3M,INDEX,CBOE S&P 500 3-Month Volatility,CBOE S&P 500 3-Month Volatility,,,,,USD,WCB,Chicago Options,,,,,1153143000000,,
+MOD,EQUITY,"Modexus Solutions, Inc.","Modexus Solutions, Inc.",Industrials,Building Products & Equipment,,,USD,NYQ,NYSE,United States,13472910336.0,53202139.0,,401376600000,,
+SNOW,EQUITY,Snowflake Inc.,Snowflake Inc.,Technology,Software - Application,,,USD,NYQ,NYSE,United States,99997802496.0,356200000.0,,1600263000000,,

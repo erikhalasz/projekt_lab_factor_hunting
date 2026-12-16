@@ -1,5 +1,5 @@
 {
-  "key": "5515c362a98faf7f",
+  "key": "af15300387798039",
   "names": [
     "screen",
     "factors_raw",
@@ -32,6 +32,7 @@
     "baskets",
     "basket_counts",
     "basket_members",
+    "basket_quality",
     "basket_market",
     "relevance",
     "rel_est_corr",
@@ -57,7 +58,7 @@
     "meta",
     "market_betas"
   ],
-  "created_utc": "2026-11-03T10:33:12+00:00",
-  "pandas": "3.1.0",
+  "created_utc": "2026-12-16T21:06:24+00:00",
+  "pandas": "3.1.1",
   "python": "3.14.7"
 }

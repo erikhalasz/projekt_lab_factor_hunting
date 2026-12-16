@@ -1,0 +1,15 @@
+basket,label,configured_members,available_members,fixed_history_members,minimum_members,dynamic_valid_estimation_days,fixed_valid_estimation_days,dynamic_valid_holdout_days,fixed_valid_holdout_days
+compute_chips,AI compute chips,6,6,5,3,1760,1760,690,690
+semiconductor_supply_chain,Foundries and semiconductor equipment,5,5,5,3,1760,1760,690,690
+network_servers,Networking and servers,8,8,7,4,1760,1760,690,690
+hyperscalers,Hyperscalers,5,5,5,3,1760,1760,690,690
+ai_software,AI software and applications,5,5,3,3,1760,1760,690,690
+datacenter_real_estate,Data-center real estate,3,3,3,2,1760,1760,690,690
+neocloud_hosting,Neocloud and hosting,3,3,0,2,0,0,487,0
+power_generation,Power generation,4,4,2,2,1760,1760,690,690
+grid_electrical,Grid and electrical equipment,8,7,5,4,1760,1760,690,690
+cooling,Cooling and thermal management,4,4,2,2,1760,1760,690,690
+nuclear_supply_chain,Nuclear fuel and services,4,4,4,3,1760,1760,690,690
+advanced_nuclear,Advanced nuclear developers,2,2,0,2,461,0,690,0
+ALL,All AI-infrastructure candidates (dynamic),56,56,41,28,1760,1760,690,690
+ALL_core,All AI-infrastructure candidates (fixed estimation-history),56,41,41,10,1760,1760,690,690

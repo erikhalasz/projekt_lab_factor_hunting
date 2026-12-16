@@ -360,6 +360,7 @@
     "MMM",
     "MNST",
     "MO",
+    "MOD",
     "MOS",
     "MPC",
     "MPWR",
@@ -480,6 +481,7 @@
     "SMR",
     "SNA",
     "SNDK",
+    "SNOW",
     "SNPS",
     "SO",
     "SOLV",
@@ -622,8 +624,8 @@
     "^VIX",
     "^VIX3M"
   ],
-  "n_tickers": 621,
-  "built_at_utc": "2026-11-03T10:03:42+00:00",
+  "n_tickers": 623,
+  "built_at_utc": "2026-12-16T21:05:00+00:00",
   "first_date": "2016-01-01",
   "last_date": "2026-10-01"
 }
