@@ -29,6 +29,81 @@ TIER_BADGE = {"distant": "AI-distant", "adjacent": "AI-adjacent", "close": "AI-c
 TIER_COLOR = {"distant": "#7f8c9a", "adjacent": "#e0a030", "close": "#d0453b"}
 COLLINEAR_VIF, COLLINEAR_COND = 10.0, 30.0
 
+PRESET_LABELS = {
+    "M0_market_only": "Market baseline · MKT only",
+    "M1_non_AI": "Broad risk · macro and style",
+    "M2_plus_adjacent": "AI infrastructure · add power and grid",
+    "M3_plus_AI_close": "Full AI lens · complete project model",
+    "Notebook 03 ladder": "Research ladder · notebook 03",
+}
+PRESET_DESCRIPTIONS = {
+    "M0_market_only": (
+        "Benchmark: market excess return only. Use this to see whether additional factors "
+        "explain returns beyond broad equity-market exposure."
+    ),
+    "M1_non_AI": (
+        "Broad-risk model: market, long rates, US dollar, oil, and low volatility. "
+        "It tests macro and style exposures without AI-infrastructure factors."
+    ),
+    "M2_plus_adjacent": (
+        "Adds power generation, grid/electrical equipment, and uranium to broad risk. "
+        "Use it to test the AI build-out's energy and infrastructure linkages."
+    ),
+    "M3_plus_AI_close": (
+        "Project's primary specification: broad risk plus power/grid/uranium and "
+        "semiconductors, software/cloud, robotics, and momentum. A larger fit is not "
+        "proof of causality; compare its holdout results with simpler baselines."
+    ),
+    "Notebook 03 ladder": (
+        "Exploratory factor order from the notebook-03 ladder. This is not one of the "
+        "four pre-declared M0–M3 specifications; use it to inspect a staged expansion."
+    ),
+}
+BASKET_TYPE_LABELS = {
+    "Dynamic layer": "Layer baskets · dynamic membership",
+    "Fixed-history layer": "Layer baskets · fixed-history cohort",
+    "Aggregate basket": "AI-wide aggregates",
+    "Overlap-adjusted yardstick": "Overlap-adjusted comparisons",
+    "Validation portfolio": "Placebo / validation portfolios",
+}
+BASKET_TYPE_DESCRIPTIONS = {
+    "Dynamic layer": (
+        "Equal-weight layer baskets use available members each day and require the "
+        "layer's minimum member count; membership can change with data availability."
+    ),
+    "Fixed-history layer": (
+        "Fixed-history cohorts require at least 98% return coverage per included member "
+        "during estimation. Useful for robustness, but not point-in-time portfolios."
+    ),
+    "Aggregate basket": (
+        "AI-wide dynamic and fixed-history aggregates. ALL is dynamic; ALL_core uses "
+        "the fixed estimation-history cohort."
+    ),
+    "Overlap-adjusted yardstick": (
+        "ALL_core less layers associated with a model's factor ETF holdings. Exclusions "
+        "are approximate, so these are overlap-reduced comparisons, not causal controls."
+    ),
+    "Validation portfolio": (
+        "Pre-declared AI-close and non-AI control portfolios used for a placebo-style "
+        "specificity check; they are validation samples, not investment recommendations."
+    ),
+}
+TARGET_GROUP_DESCRIPTIONS = {
+    "AI baskets": "Diversified layer, aggregate, overlap-adjusted, and validation portfolios.",
+    "AI basket constituent": "Individual stocks included in one or more AI-infrastructure candidate layers.",
+    "Non-AI control": "Pre-declared individual stocks from unrelated sectors, used as placebo comparisons.",
+    "Other stock": "Universe stocks outside the AI-basket candidate lists and pre-declared controls.",
+    "ETF": "Individual ETF return series available in the prepared target panel.",
+}
+TARGET_GROUP_LABELS = {
+    "AI baskets": "AI basket portfolios",
+    "AI basket constituent": "AI basket stocks",
+    "Non-AI control": "Non-AI control stocks",
+    "Other stock": "Other individual stocks",
+    "ETF": "ETFs",
+    "All available targets": "All available targets",
+}
+
 
 # ----------------------------------------------------------------------------------------------------------
 # cached computations (keyed by the frozen Spec, so toggling back and forth is instant)
@@ -89,11 +164,11 @@ def fmt(x, p=3, pct=False):
 
 
 def _label(r) -> str:
-    s = r.target
+    s = r.name if r.kind == "basket" and r.name else r.target
     if r.kind != "basket" and r.name and r.name != r.target:
-        s += f" · {str(r.name)[:38]}"
+        s = f"{r.target} · {str(r.name)[:38]}"
     tag = r.layer or r.sector
-    return s + (f"  [{tag}]" if tag else "")
+    return s + (f"  [{tag}]" if tag and r.kind != "basket" else "")
 
 
 LABELS = {r.target: _label(r) for r in TARGETS.itertuples()}
@@ -109,56 +184,61 @@ def target_label(t: str) -> str:
 def target_picker(key: str, default: str = "ALL_core") -> str:
     scopes = {
         "AI baskets": TARGETS["kind"] == "basket",
-        "Basket members": TARGETS["group"] == "AI basket member",
-        "Non-AI controls": TARGETS["group"] == "Non-AI control",
-        "Stocks": TARGETS["kind"] == "stock",
-        "ETFs": TARGETS["kind"] == "etf",
-        "Everything": pd.Series(True, index=TARGETS.index),
+        "AI basket constituent": TARGETS["group"] == "AI basket constituent",
+        "Non-AI control": TARGETS["group"] == "Non-AI control",
+        "Other stock": TARGETS["group"] == "Other stock",
+        "ETF": TARGETS["kind"] == "etf",
+        "All available targets": pd.Series(True, index=TARGETS.index),
     }
-    scope = st.selectbox("Target group", list(scopes), key=f"{key}_scope")
+    available_scopes = [
+        scope for scope, mask in scopes.items() if mask.any()
+    ]
+    scope = st.selectbox(
+        "Target group",
+        available_scopes,
+        format_func=lambda value: TARGET_GROUP_LABELS.get(value, value),
+        key=f"{key}_scope",
+    )
+    st.caption(TARGET_GROUP_DESCRIPTIONS.get(scope, "All target types currently available in the prepared data."))
     pool = TARGETS[scopes[scope]]
     if scope == "AI baskets":
+        available_types = pool["basket_type"].dropna().unique().tolist()
+        basket_types = ["All basket types"] + [
+            label for label in BASKET_TYPE_LABELS
+            if label in available_types
+        ]
         basket_type = st.selectbox(
             "Basket type",
-            ["All", "Dynamic layers", "Fixed-history layers", "Aggregates & yardsticks"],
+            basket_types,
+            format_func=lambda value: value if value == "All basket types" else BASKET_TYPE_LABELS[value],
             key=f"{key}_basket_type",
         )
-        layer_targets = pool["target"].isin(E.AI_LAYERS)
-        fixed_targets = pool["target"].str.endswith("_fixed")
-        if basket_type == "Dynamic layers":
-            pool = pool[layer_targets & ~fixed_targets]
-        elif basket_type == "Fixed-history layers":
-            pool = pool[layer_targets & fixed_targets]
-        elif basket_type == "Aggregates & yardsticks":
-            pool = pool[~layer_targets & ~fixed_targets]
-    elif scope == "Basket members":
-        layers = st.multiselect(
-            "Layers",
-            E.AI_LAYERS,
-            default=E.AI_LAYERS,
-            key=f"{key}_layers",
-            format_func=lambda s: s.replace("_", " "),
-        )
-        pool = pool[pool["layer"].isin(layers)]
-    elif scope == "Stocks":
+        if basket_type != "All basket types":
+            pool = pool[pool["basket_type"] == basket_type]
+            st.caption(BASKET_TYPE_DESCRIPTIONS[basket_type])
+    elif scope in ("AI basket constituent", "Other stock"):
         sectors = sorted(s for s in pool["sector"].unique() if s)
-        pick = st.multiselect(
-            "Sectors", sectors, key=f"{key}_sectors", placeholder="All sectors"
-        )
-        if pick:
-            pool = pool[pool["sector"].isin(pick)]
+        if sectors:
+            pick = st.multiselect("Filter by sector", sectors, key=f"{key}_sectors", placeholder="All sectors")
+            if pick:
+                pool = pool[pool["sector"].isin(pick)]
     options = pool["target"].tolist()
     if not options:
         st.info("No targets match these filters.")
         st.stop()
     idx = options.index(default) if default in options else 0
-    return st.selectbox(
+    selected = st.selectbox(
         f"Target · {len(options)} available",
         options,
         index=idx,
         format_func=target_label,
         key=f"{key}_target",
+        help="Open the list and type a ticker or company name to search.",
     )
+    description = TARGETS.loc[TARGETS["target"] == selected, "description"]
+    if not description.empty:
+        st.caption(description.iloc[0])
+    return selected
 
 
 def factor_picker(neutral: bool, preset: str) -> list[str]:
@@ -243,7 +323,16 @@ with st.container(border=True):
             preset_options,
             index=preset_options.index(E.DEFAULT_PRESET),
             key="preset",
+            format_func=lambda value: (
+                "Custom · keep current selections"
+                if value == "Custom (keep current)"
+                else PRESET_LABELS.get(value, value)
+            ),
         )
+        if preset == "Custom (keep current)":
+            st.caption("Keep the current factor checklist and order; edit them below.")
+        else:
+            st.caption(PRESET_DESCRIPTIONS[preset])
 
 with st.expander("Advanced model settings", expanded=False):
     setting_cols = st.columns(3)
@@ -571,8 +660,18 @@ elif workspace == "Compare":
                 index=target_options.index(current_target) if current_target in target_options else 0,
                 format_func=target_label,
                 key=f"cmp_target_{name}",
+                help="Open the list and type a ticker or company name to search.",
             )
             target_selections[name] = selected_target
+
+    with st.expander("Understand the selected comparison targets"):
+        selected_target_info = TARGETS[TARGETS["target"].isin(target_selections.values())]
+        st.dataframe(
+            selected_target_info[["target", "name", "group", "basket_type", "description"]]
+            .drop_duplicates("target"),
+            hide_index=True,
+            width="stretch",
+        )
 
     selection_key = "compare_factor_selection"
     if selection_key not in st.session_state:

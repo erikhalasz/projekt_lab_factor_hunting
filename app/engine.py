@@ -23,7 +23,7 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from factor_lens import linear_model as lm  # noqa: E402
-from factor_lens.universe import BASKET_LABELS  # noqa: E402
+from factor_lens.universe import BASKET_LABELS, BASKET_MIN_MEMBERS  # noqa: E402
 
 BASE = Path(os.environ.get("FACTOR_LENS_LOCAL", ROOT / "factor_lens_local"))
 
@@ -127,24 +127,95 @@ def target_table(
 ) -> pd.DataFrame:
     """One row per selectable target: baskets first, then every return series in the universe."""
     mem = members.drop_duplicates("ticker").set_index("ticker")
+    layers_by_ticker = (
+        members.groupby("ticker")["layer"]
+        .agg(lambda values: sorted(set(values.dropna().astype(str))))
+        .to_dict()
+    )
     rows = []
     for b in baskets.columns:
         fixed_history = b.endswith("_fixed")
         layer_name = b[:-6] if fixed_history else b
         if layer_name in AI_LAYERS:
-            grp = "AI layer basket (fixed history)" if fixed_history else "AI layer basket (dynamic)"
+            basket_type = "Fixed-history layer" if fixed_history else "Dynamic layer"
             layer = layer_name
+            layer_label = BASKET_LABELS[layer_name]
+            minimum = BASKET_MIN_MEMBERS[layer_name]
+            if fixed_history:
+                description = (
+                    f"{layer_label}: equal-weight returns for a fixed cohort whose members each "
+                    "had at least 98% return coverage in the estimation window. The daily basket "
+                    f"requires at least {minimum} member returns. This is a robustness cohort, "
+                    "not a point-in-time historical portfolio."
+                )
+                name = f"{layer_label} · fixed-history cohort"
+            else:
+                description = (
+                    f"{layer_label}: equal-weight returns of available members each day; "
+                    f"at least {minimum} member returns are required. Membership may change "
+                    "as data availability changes."
+                )
+                name = f"{layer_label} · dynamic basket"
         elif b in ("ALL", "ALL_core"):
-            grp = "AI aggregate basket"
-            layer = grp
+            basket_type = "Aggregate basket"
+            layer = "AI infrastructure aggregate"
+            candidate_count = (
+                members.loc[members["in_data"].astype(bool), "ticker"].nunique()
+                if "in_data" in members
+                else members["ticker"].nunique()
+            )
+            minimum = max(
+                10,
+                int(np.ceil(candidate_count * 0.5)),
+            )
+            if b == "ALL":
+                description = (
+                    "Dynamic, equal-weight aggregate of the available AI-infrastructure basket candidates. "
+                    f"At least {minimum} constituent returns are required each day; the available "
+                    "constituent mix can change."
+                )
+                name = "All AI-infrastructure candidates · dynamic"
+            else:
+                description = (
+                    "Equal-weight aggregate restricted to constituents with at least 98% return "
+                    "coverage in the estimation window. At least 10 cohort-member returns are "
+                    "required each day. This fixed-history robustness cohort is not a point-in-time "
+                    "historical portfolio."
+                )
+                name = "All AI-infrastructure candidates · fixed-history"
         elif b.startswith("ALL_core_ex"):
-            grp = "Overlap-free yardstick"
-            layer = grp
+            basket_type = "Overlap-adjusted yardstick"
+            layer = "AI infrastructure aggregate"
+            model_code = b[len("ALL_core_ex_"):-len("_overlap")]
+            model_name = next((key for key in lm.MODELS if key.startswith(model_code + "_")), model_code)
+            description = (
+                "ALL_core with basket layers held by this model's factor ETFs excluded. "
+                "This reduces direct holdings overlap for a more conservative comparison; "
+                "the exclusions are approximate and the yardstick is not a causal control. "
+                f"Associated model: {model_name}."
+            )
+            name = f"Overlap-adjusted yardstick · {model_name}"
         else:
-            grp = "Validation portfolio"
-            layer = grp
-        rows.append(dict(target=b, data_target=b, kind="basket", name=b.replace("_", " "), layer=layer,
-                         sector="", group=grp, weighting="equal"))
+            basket_type = "Validation portfolio"
+            layer = "Validation sample"
+            if b == "AI_close_test":
+                name = "AI-close validation portfolio"
+                description = (
+                    "Equal-weight portfolio of pre-declared AI-exposed companies, used for the "
+                    "AI-specificity placebo check. It is a validation sample, not the broad AI basket."
+                )
+            elif b == "non_AI_control_test":
+                name = "Non-AI control validation portfolio"
+                description = (
+                    "Equal-weight portfolio of pre-declared non-AI control companies, used as a "
+                    "placebo comparison. It is not an AI-infrastructure investment basket."
+                )
+            else:
+                name = b.replace("_", " ")
+                description = "Validation portfolio constructed by the research pipeline."
+        rows.append(dict(target=b, data_target=b, kind="basket", name=name, layer=layer,
+                         sector="", group="AI baskets", basket_type=basket_type,
+                         weighting="equal", description=description))
     controls = set(lm.NON_AI_CONTROL_STOCKS)
     for t in rx.columns:
         u = universe.loc[t] if t in universe.index else None
@@ -160,10 +231,26 @@ def target_table(
             candidate_name = u.get("longName", "")
             name = candidate_name if isinstance(candidate_name, str) and candidate_name else t
             etf = isinstance(u.get("quoteType"), str) and u.get("quoteType") == "ETF"
-        grp = "AI basket member" if t in mem.index else ("Non-AI control" if t in controls else ("ETF" if etf else "Other stock"))
+        if t in mem.index:
+            grp = "AI basket constituent"
+        elif t in controls:
+            grp = "Non-AI control"
+        else:
+            grp = "Other stock"
         target = f"{t} (stock)" if t in baskets.columns else t
+        description = f"{name} individual excess-return series."
+        if sector:
+            description += f" Sector: {sector}."
+        if t in mem.index:
+            member_layers = layers_by_ticker.get(t, [])
+            layer_names = [BASKET_LABELS.get(item, item.replace("_", " ")) for item in member_layers]
+            layer = " / ".join(layer_names)
+            description += f" Candidate member in: {', '.join(layer_names)}."
+        elif t in controls:
+            description += " Pre-declared non-AI control used as a comparison, not as an AI-basket holding."
         rows.append(dict(target=target, data_target=t, kind="etf" if etf else "stock", name=name,
-                         layer=layer, sector=sector, group=grp, weighting=""))
+                         layer=layer, sector=sector, group=grp, basket_type="", weighting="",
+                         description=description))
     return pd.DataFrame(rows)
 
 
@@ -188,9 +275,7 @@ def ladder_stages(factor_root: Path) -> list[str]:
 
 def presets(data: PreparedData) -> dict[str, list[str]]:
     out = {k: list(v) for k, v in lm.MODELS.items()}
-    out["Ladder (notebook 03, 13 factors)"] = list(data.ladder)
-    avail = data.factor_table
-    out["All available factors"] = ["MKT"] + [f for f in avail.loc[avail["available_raw"], "name"] if f != "MKT"]
+    out["Notebook 03 ladder"] = list(data.ladder)
     return out
 
 

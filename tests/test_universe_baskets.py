@@ -70,9 +70,51 @@ class BasketConstructionTests(unittest.TestCase):
 
         self.assertEqual(
             targets.at["compute_chips_fixed", "group"],
-            "AI layer basket (fixed history)",
+            "AI baskets",
         )
         self.assertEqual(targets.at["compute_chips_fixed", "layer"], "compute_chips")
+        self.assertEqual(targets.at["compute_chips_fixed", "basket_type"], "Fixed-history layer")
+        self.assertIn("98% return coverage", targets.at["compute_chips_fixed", "description"])
+        self.assertEqual(targets.at["compute_chips", "basket_type"], "Dynamic layer")
+        self.assertIn("Membership may change", targets.at["compute_chips", "description"])
+
+    def test_target_table_describes_aggregate_yardstick_and_validation_types(self):
+        dates = pd.DatetimeIndex(["2017-01-03", "2017-01-04", "2017-01-05"])
+        baskets = pd.DataFrame(
+            {
+                "ALL": [0.01, 0.02, 0.03],
+                "ALL_core": [0.02, 0.01, 0.04],
+                "ALL_core_ex_M3_overlap": [0.01, 0.01, 0.02],
+                "AI_close_test": [0.02, 0.02, 0.03],
+                "non_AI_control_test": [0.01, 0.00, 0.02],
+            },
+            index=dates,
+        )
+        members = pd.DataFrame(
+            {
+                "ticker": ["NVDA", "AMD"],
+                "layer": ["compute_chips", "compute_chips"],
+                "in_data": [True, True],
+            }
+        )
+
+        targets = target_table(
+            baskets,
+            members,
+            pd.DataFrame(),
+            pd.DataFrame(index=dates),
+        ).set_index("target")
+
+        self.assertEqual(targets.at["ALL", "basket_type"], "Aggregate basket")
+        self.assertIn("dynamic", targets.at["ALL", "description"].casefold())
+        self.assertIn("98%", targets.at["ALL_core", "description"])
+        self.assertEqual(
+            targets.at["ALL_core_ex_M3_overlap", "basket_type"],
+            "Overlap-adjusted yardstick",
+        )
+        self.assertIn("approximate", targets.at["ALL_core_ex_M3_overlap", "description"])
+        self.assertEqual(targets.at["AI_close_test", "basket_type"], "Validation portfolio")
+        self.assertIn("validation sample", targets.at["AI_close_test", "description"])
 
     def test_target_table_disambiguates_basket_name_that_matches_a_ticker(self):
         dates = pd.DatetimeIndex(["2017-01-03", "2017-01-04", "2017-01-05"])

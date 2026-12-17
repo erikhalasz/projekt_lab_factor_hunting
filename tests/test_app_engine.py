@@ -83,6 +83,21 @@ class PreparedDataTests(unittest.TestCase):
                 }
             )
 
+    def test_presets_are_the_four_named_research_models_and_not_all_factors(self):
+        presets = engine.presets(prepared_data())
+
+        self.assertEqual(
+            list(presets),
+            [
+                "M0_market_only",
+                "M1_non_AI",
+                "M2_plus_adjacent",
+                "M3_plus_AI_close",
+                "Notebook 03 ladder",
+            ],
+        )
+        self.assertNotIn("All available factors", presets)
+
 
 class EngineBehaviorTests(unittest.TestCase):
     def test_target_resolution_distinguishes_basket_from_ticker_with_same_symbol(self):

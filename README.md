@@ -85,7 +85,21 @@ causal proof.
 ## Interactive factor explorer
 
 `app/factor_explorer.py` is a Streamlit app for exploring any stock, ETF, or
-basket with catalog factors. Its four workspaces separate the main fit and
+basket with catalog factors. Target groups distinguish AI baskets, their
+individual constituents, non-AI controls, and any other available target types.
+Basket filters separate dynamic layer portfolios, fixed-history robustness
+cohorts, AI-wide aggregates, overlap-adjusted yardsticks, and validation
+portfolios. Each selected target shows how it is constructed and what it is
+intended to test.
+
+Readable model presets progress from the market-only benchmark through broad
+macro/style and AI-adjacent infrastructure to the full project AI lens. A
+notebook-03 research ladder is available as an explicitly exploratory option;
+there is no one-click all-factors preset because that can create a highly
+collinear model. The selected preset explains its purpose and cautions in the
+app.
+
+Its four workspaces separate the main fit and
 attribution overview, factor drivers, stability/diagnostics, and scenario
 comparison. Factors are selected in a searchable checklist with their
 orthogonalization order; target groups and basket types help narrow the target
