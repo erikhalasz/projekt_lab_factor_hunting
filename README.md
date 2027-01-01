@@ -118,6 +118,9 @@ first) and reuses regression routines from
 `src/factor_lens/linear_model.py`. It does not download data or rerun the
 pipeline.
 
+For an overview and evaluation of the app's development and recent comparison
+results, see [Factor Explorer: Work completed and evaluation](docs/factor-explorer-review.md).
+
 ```bash
 pip install -r requirements.txt     # or: pip install -e ".[app]"
 streamlit run app/factor_explorer.py
