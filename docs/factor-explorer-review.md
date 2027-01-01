@@ -69,7 +69,9 @@ underlying ticker for data lookup.
 The supplied CSV exports contain one M0–M3 comparison for the aggregate and
 for five layers, each tested as a dynamic basket and, where available, a
 fixed-history cohort. They also contain a direct M3 comparison between
-dynamic `ALL` and fixed-history `ALL_core`.
+dynamic `ALL` and fixed-history `ALL_core`, followed by M0–M3 comparisons on
+the M3 overlap-adjusted yardstick, the non-AI control validation portfolio,
+and the AI-close validation portfolio.
 
 The table below reports holdout OOS R². The four values are M0, M1, M2, and M3,
 respectively; `M3 − M0` is the total change in percentage points for that
@@ -90,6 +92,33 @@ effects.
 | Grid/electrical · fixed-history | 37.78% | 39.52% | 57.67% | 58.10% | +20.33 pp |
 | Networking/servers · dynamic | 37.18% | 47.30% | 52.19% | 55.51% | +18.33 pp |
 | Networking/servers · fixed-history | 37.35% | 46.55% | 51.24% | 54.63% | +17.28 pp |
+
+### Overlap and placebo follow-up
+
+The user confirmed that advanced settings were left at their defaults for
+these runs: daily frequency, estimation dates 2017-01-03–2023-12-29, holdout
+dates 2024-01-02–2026-10-01, and market-neutral factors off.
+
+| Target | M0 | M1 | M2 | M3 | M3 − M0 |
+|---|---:|---:|---:|---:|---:|
+| M3 overlap-adjusted yardstick | 27.68% | 20.71% | 17.59% | 0.01% | −27.67 pp |
+| Non-AI control validation portfolio | −1.09% | 46.23% | 50.12% | 62.13% | +63.22 pp |
+| AI-close validation portfolio | 67.85% | 75.77% | 76.67% | 82.15% | +14.30 pp |
+
+The overlap-adjusted target is an approximate yardstick, not a causal control.
+On it, M1–M3 all score below the market-only model in the holdout. That
+contrasts with the large M3 gains on compute and semiconductor baskets and
+makes direct holdings overlap or unstable out-of-sample relationships
+important explanations to investigate.
+
+The AI-close validation portfolio improves by 14.30 pp from M0 to M3. The
+non-AI control portfolio improves by 63.22 pp, with most of its gain already
+appearing at M1. Thus, these results do not show that the full factor set
+adds more explanatory power specifically for AI-exposed names. The AI-close
+portfolio also has a much higher M0 score, so raw R² levels across these two
+different target series should not be compared as if they were the same
+experiment. The within-target changes are descriptive only and have no
+reported confidence intervals.
 
 ### What the runs suggest
 
@@ -116,20 +145,26 @@ effects.
    higher.** The +5.64 pp M3 difference between these targets reflects a
    difference between target constructions. It is not an estimate of a
    fixed-membership benefit or a model improvement.
+6. **The validation comparisons do not establish AI specificity.** M3
+   improves the AI-close sample over its own M0, but it improves the non-AI
+   control sample by much more. The overlap-adjusted yardstick also reverses
+   the large gains seen for compute and semiconductors.
 
 Taken together, the exports support the usefulness of the factor lens as an
 explanatory model for several AI-related baskets, especially compute,
-semiconductors, and grid/electrical equipment. They do not support a uniform
-claim across all AI infrastructure: power generation is a clear exception.
-The results are exploratory and should be described as model-fit evidence,
-not causal evidence.
+semiconductors, and grid/electrical equipment in their unadjusted basket
+comparisons. However, the overlap-adjusted and placebo results materially
+weaken the claim that those gains are uniquely AI-specific. The results are
+exploratory model-fit evidence, not causal evidence; power generation remains
+a clear exception to a uniform AI-infrastructure result.
 
 ## Important interpretation limits
 
-- The CSV exports do not record frequency, estimation/holdout dates, or all
-  specification settings. The interpretation assumes the app's default
-  daily estimation and holdout windows; preserve the run setup when exporting
-  future results.
+- The user confirmed that the supplied runs used the app's defaults:
+  daily frequency, estimation 2017-01-03–2023-12-29, holdout
+  2024-01-02–2026-10-01, and market-neutral factors off. The CSV exports
+  themselves do not record these settings; preserve them alongside future
+  exports.
 - Holdout OOS R² uses estimation coefficients and is the predictive-fit
   metric. `R² · holdout refit` uses coefficients estimated on holdout data and
   is not an out-of-sample score.
@@ -159,17 +194,16 @@ the exported comparison table. A useful next improvement would be to include
 frequency, date windows, neutral/raw setting, and a reproducible specification
 identifier in exports. Other high-value follow-ups are:
 
-1. Compare M0–M3 on the M3 overlap-adjusted yardstick to assess how much of
-   the compute/semiconductor improvement survives approximate holdings
-   overlap removal.
-2. Compare the AI-close and non-AI validation portfolios using the same
-   factor sets, and compare each portfolio's change versus its own M0.
-3. Add uncertainty intervals or a suitable block-bootstrap test for
+1. Add uncertainty intervals or a suitable block-bootstrap test for
    incremental holdout performance before making stronger claims.
-4. Examine pre-declared holdout subperiods and rolling performance without
-   repeatedly tuning the model to the same holdout.
-5. Surface target coverage and constituent counts alongside target selection
+2. Examine pre-declared holdout subperiods and rolling performance without
+   repeatedly tuning the model to the same holdout; use a future, untouched
+   period for a genuinely independent check when data become available.
+3. Surface target coverage and constituent counts alongside target selection
    and comparison results.
+4. Investigate why broad-risk factors improve the non-AI controls so strongly
+   and why M1–M3 underperform M0 on the overlap-adjusted yardstick, without
+   treating repeated tuning on the current holdout as confirmatory evidence.
 
 These additions would improve reproducibility and evaluation discipline
 without changing the core purpose of the Explorer.
